@@ -80,6 +80,7 @@ def run_pipeline(
     page = int(request.get("page") or bili.page_from_url(request.get("url")) or 1)
     job_settings = settings.load_settings()
     job_asr = job_settings["asr"]
+    job_translate = job_settings.get("translate") or {}
     bg_mode = job_settings["background_mode"]
     diar_mode = job_settings["diarization_mode"]
     tts_cfg = job_settings.get("tts") or {}
@@ -216,6 +217,7 @@ def run_pipeline(
     translations = translate.translate_texts(
         [seg["text"] for seg in segments],
         asr["language"],
+        config=job_translate,
         progress=tr_progress,
         log=log,
     )
@@ -528,6 +530,8 @@ def run_pipeline(
         "background": background_label,
         "backgroundMode": bg_mode,
         "asrProvider": job_asr.get("provider"),
+        "translationProvider": job_translate.get("provider"),
+        "translationModel": job_translate.get("model") or None,
         "segments": len(segments),
         "failedSegments": failed_count,
         "timeStretchedSegments": stretch_count,

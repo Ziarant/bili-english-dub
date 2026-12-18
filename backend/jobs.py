@@ -34,6 +34,7 @@ def settings_fingerprint() -> str:
     cfg = settings.load_settings()
     asr = cfg.get("asr") or {}
     tts_cfg = cfg.get("tts") or {}
+    translate_cfg = cfg.get("translate") or {}
     relevant = {
         "asr": {
             key: asr.get(key)
@@ -44,6 +45,12 @@ def settings_fingerprint() -> str:
         "tts": {
             "accent": tts_cfg.get("accent") or "clone",
             "gender": tts_cfg.get("gender") or "female",
+        },
+        "translate": {
+            "provider": translate_cfg.get("provider") or "auto",
+            "base_url": str(translate_cfg.get("base_url") or "").strip().rstrip("/"),
+            "model": str(translate_cfg.get("model") or "").strip(),
+            "fallback_to_edge": translate_cfg.get("fallback_to_edge", True) is not False,
         },
     }
     payload = json.dumps(relevant, ensure_ascii=False, sort_keys=True).encode("utf-8")

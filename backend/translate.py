@@ -161,38 +161,160 @@ def _mymemory_one(session: requests.Session, text: str) -> str:
     raise TranslationError(f"MyMemory 翻译失败: {last_error}")
 
 
-def _llm_translate(texts: list[str], log=None) -> list[str] | None:
-    """Optional OpenAI-compatible translation for users with a better LLM."""
-    base = os.getenv("BILI_DUB_LLM_BASE_URL", "").rstrip("/")
-    key = os.getenv("BILI_DUB_LLM_API_KEY", "")
-    model = os.getenv("BILI_DUB_LLM_MODEL", "")
+def _resolve_translate_config(config: dict | None) -> dict:
+    """Return provider settings; config=None preserves the legacy env path."""
+    if isinstance(config, dict):
+        provider = str(config.get("provider") or "auto").strip().lower()
+        if provider not in ("auto", "edge", "llm"):
+            provider = "auto"
+        try:
+            timeout = max(20, min(300, int(config.get("timeout_seconds") or 90)))
+        except (TypeError, ValueError):
+            timeout = 90
+        return {
+            "provider": provider,
+            "base": str(config.get("base_url") or "").strip().rstrip("/"),
+            "model": str(config.get("model") or "").strip(),
+            "key": str(config.get("api_key") or "").strip(),
+            "fallback": config.get("fallback_to_edge", True) is not False,
+            "timeout": timeout,
+        }
+    provider = os.getenv("BILI_DUB_TRANSLATOR", "auto").strip().lower()
+    if provider not in ("auto", "edge", "llm"):
+        provider = "auto"
+    return {
+        "provider": provider,
+        "base": os.getenv("BILI_DUB_LLM_BASE_URL", "").strip().rstrip("/"),
+        "model": os.getenv("BILI_DUB_LLM_MODEL", "").strip(),
+        "key": os.getenv("BILI_DUB_LLM_API_KEY", "").strip(),
+        "fallback": True,
+        "timeout": 90,
+    }
+
+
+def _parse_llm_translations(content: str, expected: int) -> list[str]:
+    """Accept {"translations":[...]}, a bare array, or fenced JSON."""
+    text = str(content or "").strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*```$", "", text)
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(text):
+        if char not in "[{":
+            continue
+        try:
+            obj, _end = decoder.raw_decode(text[index:])
+        except Exception:  # noqa: BLE001 - try the next JSON-looking bracket
+            continue
+        items = None
+        if isinstance(obj, list):
+            items = obj
+        elif isinstance(obj, dict):
+            for key in ("translations", "subtitles", "lines"):
+                if isinstance(obj.get(key), list):
+                    items = obj[key]
+                    break
+        if not isinstance(items, list) or len(items) != expected:
+            continue
+        parsed: list[str] = []
+        for item in items:
+            if isinstance(item, str):
+                value = item
+            elif isinstance(item, dict):
+                value = next(
+                    (
+                        item.get(key)
+                        for key in ("text", "translation", "english")
+                        if isinstance(item.get(key), str)
+                    ),
+                    None,
+                )
+                if value is None:
+                    break
+            else:
+                break
+            value = " ".join(str(value).split())
+            if not value or not re.search(r"[A-Za-z]", value):
+                break
+            parsed.append(value)
+        if len(parsed) == expected:
+            return parsed
+    raise TranslationError("LLM 未返回可解析的 JSON 译文数组（或条数/内容不符）")
+
+
+def _llm_translate(
+    texts: list[str],
+    log=None,
+    *,
+    base: str | None = None,
+    key: str | None = None,
+    model: str | None = None,
+    timeout: float = 90,
+    context: list[dict] | None = None,
+    source_lang: str = "zh",
+) -> list[str] | None:
+    """Translate with an OpenAI-compatible chat model using spoken-English guidance."""
+    if base is None:
+        base = os.getenv("BILI_DUB_LLM_BASE_URL", "").rstrip("/")
+    if key is None:
+        key = os.getenv("BILI_DUB_LLM_API_KEY", "")
+    if model is None:
+        model = os.getenv("BILI_DUB_LLM_MODEL", "")
+    base = (base or "").strip().rstrip("/")
+    model = (model or "").strip()
     if not (base and model):
         return None
-    prompt = (
-        "Translate each subtitle line into natural spoken English for dubbing. "
-        "Keep names and league/game terms accurate. Return ONLY a JSON array of "
-        "strings with exactly the same length and order. Do not merge or skip lines.\n\n"
-        + json.dumps(texts, ensure_ascii=False)
+    previous: list[dict] = []
+    for item in context or []:
+        if not isinstance(item, dict):
+            continue
+        src = str(item.get("source") or "").strip()[:400]
+        eng = str(item.get("english") or "").strip()[:500]
+        if src or eng:
+            previous.append({"source": src, "english": eng})
+    previous = previous[-8:]
+    system_prompt = (
+        "You are a professional subtitle translator and dialogue writer for English dubbing. "
+        "Translate every source line into natural, idiomatic, conversational English that a native speaker would actually say. "
+        "Use previous_context (earlier source/English cue pairs) and all lines in this batch for coherence: "
+        "keep pronouns, names, terminology, tone and facts consistent. "
+        "Preserve meaning, names, numbers and game/league terms; do not add facts or commentary; do not merge, skip or reorder lines. "
+        "A source line may contain multiple sentences or be a long spoken run: translate its full meaning into one natural cue or at most two concise sentences suitable for dubbing within the same slot. "
+        "Keep placeholder tokens like ZXQTERM0QZX unchanged. "
+        "Return ONLY valid JSON in the form {\"translations\":[\"...\", ...]} with exactly the same number and order as the input lines. "
+        "No markdown, no explanations."
     )
+    user_payload = {
+        "source_language": source_lang,
+        "previous_context": previous,
+        "lines": [{"id": index, "source": text} for index, text in enumerate(texts)],
+    }
+    url = base if base.endswith("/chat/completions") else base + "/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
     response = requests.post(
-        base + "/chat/completions",
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        url,
+        headers=headers,
         json={
             "model": model,
             "temperature": 0.2,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+            ],
         },
-        timeout=(10, 90),
+        timeout=(10, max(20, int(timeout))),
     )
     response.raise_for_status()
-    content = response.json()["choices"][0]["message"]["content"]
-    match = re.search(r"\[[\s\S]*\]", content)
-    if not match:
-        raise TranslationError("LLM 未返回 JSON 数组")
-    result = json.loads(match.group(0))
-    if not isinstance(result, list) or len(result) != len(texts):
-        raise TranslationError("LLM 译文条数不符")
-    return [str(item).strip() for item in result]
+    payload = response.json()
+    try:
+        content = payload["choices"][0]["message"]["content"]
+    except Exception as exc:  # noqa: BLE001
+        raise TranslationError("LLM 返回格式异常") from exc
+    result = _parse_llm_translations(content, len(texts))
+    if log:
+        log(f"大模型翻译完成: {len(texts)} 条（{model}）")
+    return result
 
 
 def translate_texts(
@@ -200,14 +322,19 @@ def translate_texts(
     source_lang: str = "zh",
     *,
     provider: str | None = None,
+    config: dict | None = None,
+    context: list[dict] | None = None,
     batch_size: int = 16,
     progress=None,
     log=None,
 ) -> list[str]:
-    """Translate subtitle lines to English. Falls back Edge -> MyMemory."""
+    """Translate subtitle lines with LLM (optional) / Edge / MyMemory and context."""
     if not texts:
         return []
-    provider = (provider or os.getenv("BILI_DUB_TRANSLATOR", "auto")).lower()
+    cfg = _resolve_translate_config(config)
+    selected = (provider or cfg["provider"] or "auto").strip().lower()
+    if selected not in ("auto", "edge", "llm"):
+        selected = "auto"
     session = requests.Session()
     session.headers["User-Agent"] = "bili-en-dub/0.1 (local dubbing prototype)"
     glossary_terms = load_glossary()["terms"]
@@ -217,26 +344,42 @@ def translate_texts(
         protected, replacements = _protect_terms(text, glossary_terms)
         protected_inputs.append(protected)
         protections.append(replacements)
+    run_context: list[dict] = list(context or [])
     result: list[str] = []
     for start in range(0, len(texts), batch_size):
         batch = protected_inputs[start : start + batch_size]
         translated: list[str] | None = None
-        if provider in ("auto", "llm"):
+        if selected in ("auto", "llm"):
             try:
-                translated = _llm_translate(batch, log)
+                if selected == "llm" and not (cfg["base"] and cfg["model"]) and not cfg["fallback"]:
+                    raise TranslationError("大模型翻译尚未配置 Base URL 或模型")
+                translated = _llm_translate(
+                    batch,
+                    log,
+                    base=cfg["base"],
+                    key=cfg["key"],
+                    model=cfg["model"],
+                    timeout=cfg["timeout"],
+                    context=run_context,
+                    source_lang=source_lang,
+                )
+                if translated is None and selected == "llm" and not cfg["fallback"]:
+                    raise TranslationError("大模型翻译尚未配置 Base URL 或模型")
             except Exception as exc:  # noqa: BLE001
                 if log:
-                    log(f"LLM 翻译不可用，回退 Edge: {exc}")
-                if provider == "llm":
-                    raise
-        if translated is None and provider in ("auto", "edge", "llm"):
+                    log(f"大模型翻译不可用，回退免费翻译: {str(exc)[:220]}")
+                if selected == "llm" and not cfg["fallback"]:
+                    if isinstance(exc, TranslationError):
+                        raise
+                    raise TranslationError(f"大模型翻译失败: {str(exc)[:220]}") from exc
+                translated = None
+        if translated is None and selected in ("auto", "edge", "llm"):
             try:
                 translated = _edge_batch(session, batch, source_lang)
             except Exception as exc:  # noqa: BLE001
                 if log:
-                    log(f"Edge 翻译失败，回退 MyMemory: {exc}")
-                if provider == "edge":
-                    raise
+                    log(f"Edge 翻译失败，回退 MyMemory: {str(exc)[:220]}")
+                translated = None
         if translated is None:
             translated = []
             for text in batch:
@@ -244,12 +387,16 @@ def translate_texts(
                     translated.append(_mymemory_one(session, text))
                 except Exception as exc:  # noqa: BLE001
                     if log:
-                        log(f"单句翻译失败: {exc}")
+                        log(f"单句翻译失败: {str(exc)[:180]}")
                     translated.append("")
                 time.sleep(0.3)
         if len(translated) != len(batch):
             raise TranslationError("翻译服务返回的条数与原文不符")
         result.extend(translated)
+        for source_text, english_text in zip(batch, translated):
+            if english_text.strip():
+                run_context.append({"source": source_text, "english": english_text})
+        run_context = run_context[-8:]
         if progress:
             progress(min(1.0, (start + len(batch)) / max(1, len(texts))))
     # Restore protected terms, then normalize whitespace.

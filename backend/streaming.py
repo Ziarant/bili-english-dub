@@ -286,6 +286,7 @@ def run_stream_session(
     page = int(request.get("page") or bili.page_from_url(request.get("url")) or 1)
     job_settings = settings.load_settings()
     job_asr = job_settings["asr"]
+    job_translate = job_settings.get("translate") or {}
     bg_mode = job_settings["background_mode"]
     diar_mode = job_settings["diarization_mode"]
     tts_cfg = job_settings.get("tts") or {}
@@ -340,6 +341,8 @@ def run_stream_session(
         "speakers": [],
         "diarization": {"mode": diar_mode, "enabled": False},
         "asrProvider": job_asr.get("provider"),
+        "translationProvider": job_translate.get("provider"),
+        "translationModel": job_translate.get("model") or None,
         "segments": 0,
         "failedSegments": 0,
         "timeStretchedSegments": 0,
@@ -430,6 +433,7 @@ def run_stream_session(
     failed_count = 0
     total_stretch = 0
     total_truncated = 0
+    translation_context: list[dict] = []
     cursor = 0.0
     block_index = 0
 
@@ -546,6 +550,8 @@ def run_stream_session(
                 translations = translate.translate_texts(
                     [s["text"] for s in segments],
                     asr.get("language") or "zh",
+                    config=job_translate,
+                    context=translation_context,
                     log=log,
                 )
                 local_cues: list[dict] = []
@@ -560,6 +566,10 @@ def run_stream_session(
                                 "source_text": seg["text"],
                             }
                         )
+                        translation_context.append(
+                            {"source": seg["text"], "english": english}
+                        )
+                translation_context = translation_context[-8:]
             else:
                 local_cues = []
             log(f"[块 {block_index}] 语音段 {len(segments)} 个，可配音 {len(local_cues)} 句")

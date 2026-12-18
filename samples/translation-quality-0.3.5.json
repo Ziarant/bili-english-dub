@@ -1,0 +1,73 @@
+{
+  "version": "0.3.5",
+  "testedAt": "2026-12-19",
+  "feature": "Subtitle translation quality settings: provider auto/edge/llm, OpenAI-compatible LLM config, context-aware natural-English prompt",
+  "settings": {
+    "translate": {
+      "provider": ["auto", "edge", "llm"],
+      "base_url": "OpenAI-compatible /v1 root or full /chat/completions endpoint",
+      "model": "model name",
+      "api_key": "stored locally only; GET returns api_key_set instead",
+      "clear_api_key": "explicit clear flag on PUT",
+      "fallback_to_edge": true,
+      "timeout_seconds": [15, 300]
+    },
+    "provider_behavior": {
+      "auto": "use LLM when base_url and model are configured; otherwise use free Edge",
+      "edge": "free Edge translation with MyMemory fallback",
+      "llm": "OpenAI-compatible chat completions; on error fall back to Edge/MyMemory if fallback_to_edge is true, otherwise raise"
+    }
+  },
+  "quality_changes": {
+    "prompt": "system prompt asks for natural, idiomatic, conversational English for dubbing with names/terms/tone/facts consistent and no added commentary",
+    "structured_input": "source lines with ids + previous_context pairs (last 8)",
+    "structured_output": "{\"translations\":[...]} with length/order checks; bare arrays, fenced JSON and item objects with text are accepted",
+    "streaming_context": "successful cue source/English pairs are accumulated (last 8) and passed to the next block's LLM request",
+    "fallback": "LLM errors log and fall back to free Edge/MyMemory when enabled; non-fallback LLM errors raise TranslationError",
+    "privacy": "API key is only sent in the Authorization header to the configured LLM endpoint; logs/results never include key or subtitle text"
+  },
+  "tests": {
+    "unit_total": 46,
+    "new_unit_tests": 4,
+    "real_free_edge": {"provider": "edge", "lines": 3, "succeeded": true},
+    "mock_llm_endpoint": "local 127.0.0.1:8902/v1/chat/completions",
+    "ui_chromium": {
+      "initial": {"provider": "auto", "base_url": "", "model": "", "api_key_placeholder": "API Key（本地模型可留空）", "fallback": true},
+      "saved_via_ui": {"provider": "llm", "base_url": "http://127.0.0.1:8902/v1", "model": "mock-llm", "fallback": true},
+      "backend_after_save": {"provider": "llm", "model": "mock-llm", "api_key_set": true, "plaintext_key_in_get": false},
+      "ui_after_save": {"apiKeyValue": "", "apiKeyPlaceholder": "已保存（留空保持不变）", "status": "已保存，新任务生效"}
+    },
+    "preview_job": {
+      "job": "j-7bbdff7e",
+      "duration": 30.0,
+      "status": "done",
+      "translationProvider": "llm",
+      "translationModel": "mock-llm",
+      "cues": 4,
+      "failedSegments": 0,
+      "all_cues_from_mock": true,
+      "mock_request": {"has_auth": true, "has_conversational_prompt": true, "has_context_instruction": true, "previous_context_count": 0, "line_count": 4}
+    },
+    "stream_job": {
+      "job": "j-085d05c1",
+      "duration": 45.0,
+      "status": "done",
+      "blocks": 2,
+      "cues": 9,
+      "failedSegments": 0,
+      "translationProvider": "llm",
+      "translationModel": "mock-llm",
+      "mock_requests": [
+        {"previous_context_count": 0, "line_count": 3},
+        {"previous_context_count": 3, "line_count": 6}
+      ]
+    },
+    "cache_fingerprint": "translate provider/base_url/model/fallback_to_edge included; API key and display-only settings excluded; unit tested"
+  },
+  "notes": [
+    "LLM translation was validated against a local mock OpenAI-compatible server, not a real vendor model; actual translation quality with a real LLM was not measured in this run. The user must configure their own endpoint/model/key.",
+    "Free Edge translation remains available without a key; Google's free endpoint was unreachable in this network and was not added.",
+    "LLM applies to subtitle translation; danmaku translation continues to use the free translation path.",
+    "No subtitle cue text, translated text, audio or credentials are included in this public metrics file."
+  ]
+}

@@ -29,6 +29,7 @@ samples/*
 !samples/subtitle-style-0.3.2.json
 !samples/stream-seam-fix-0.3.3.json
 !samples/accent-voices-0.3.4.json
+!samples/translation-quality-0.3.5.json
 !samples/stream-259-qa.json
 !samples/stream-259-summary.json
 !samples/turbo-benchmark.json

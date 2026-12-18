@@ -21,6 +21,7 @@ DIARIZATION_MODES = ("off", "auto")
 DANMAKU_MODES = ("off", "bilingual", "replace")
 TTS_ACCENTS = ("clone", "en-US", "en-GB")
 TTS_GENDERS = ("female", "male")
+TRANSLATOR_PROVIDERS = ("auto", "edge", "llm")
 
 
 def normalize_accent(value) -> str | None:
@@ -70,6 +71,7 @@ def capabilities() -> dict:
         "edgeTts": _module_installed("edge_tts"),
         "ttsAccents": list(TTS_ACCENTS),
         "ttsGenders": list(TTS_GENDERS),
+        "translatorProviders": list(TRANSLATOR_PROVIDERS),
         "polyvoiceModule": polyvoice_module,
         "polyvoiceWeights": polyvoice_weights,
     }
@@ -93,6 +95,9 @@ def defaults() -> dict:
     tts_gender = env.get("BILI_DUB_TTS_GENDER", "female").strip().lower()
     if tts_gender not in TTS_GENDERS:
         tts_gender = "female"
+    translator = env.get("BILI_DUB_TRANSLATOR", "auto").strip().lower()
+    if translator not in TRANSLATOR_PROVIDERS:
+        translator = "auto"
     return {
         "version": 1,
         "asr": {
@@ -115,6 +120,14 @@ def defaults() -> dict:
         },
         "danmaku": {"mode": danmaku_mode},
         "tts": {"accent": tts_accent, "gender": tts_gender},
+        "translate": {
+            "provider": translator,
+            "base_url": env.get("BILI_DUB_LLM_BASE_URL", "").strip().rstrip("/"),
+            "model": env.get("BILI_DUB_LLM_MODEL", "").strip(),
+            "api_key": env.get("BILI_DUB_LLM_API_KEY", "").strip(),
+            "fallback_to_edge": True,
+            "timeout_seconds": 90,
+        },
     }
 
 
@@ -192,6 +205,26 @@ def _merge_known(raw, base: dict) -> dict:
             gender = str(raw_tts.get("gender") or "").strip().lower()
             if gender in TTS_GENDERS:
                 result["tts"]["gender"] = gender
+    raw_translate = raw.get("translate") if isinstance(raw.get("translate"), dict) else None
+    if raw_translate is not None:
+        tr = result["translate"]
+        if "provider" in raw_translate:
+            provider_value = str(raw_translate.get("provider") or "").strip().lower()
+            if provider_value in TRANSLATOR_PROVIDERS:
+                tr["provider"] = provider_value
+        for key in ("base_url", "model"):
+            if key in raw_translate:
+                tr[key] = str(raw_translate.get(key) or "").strip()
+        tr["base_url"] = tr["base_url"].rstrip("/")
+        if "api_key" in raw_translate and isinstance(raw_translate.get("api_key"), str):
+            tr["api_key"] = raw_translate["api_key"].strip()
+        if "fallback_to_edge" in raw_translate:
+            tr["fallback_to_edge"] = _as_bool(raw_translate["fallback_to_edge"], True)
+        if "timeout_seconds" in raw_translate:
+            try:
+                tr["timeout_seconds"] = max(15, min(300, int(raw_translate["timeout_seconds"])))
+            except (TypeError, ValueError):
+                pass
     return result
 
 
@@ -213,6 +246,8 @@ def public_settings() -> dict:
         data = load_settings()
         secret = data["asr"].pop("api_key", "")
         data["asr"]["api_key_set"] = bool(secret)
+        translate_secret = data["translate"].pop("api_key", "")
+        data["translate"]["api_key_set"] = bool(translate_secret)
         data["capabilities"] = capabilities()
         return data
 
@@ -227,12 +262,17 @@ def update_settings(payload: dict) -> dict:
     with _LOCK:
         current = load_settings()
         raw_asr = payload.get("asr") if isinstance(payload.get("asr"), dict) else None
+        raw_translate = payload.get("translate") if isinstance(payload.get("translate"), dict) else None
         stored_key = ""
+        stored_translate_key = ""
         stored_path = Path(config.SETTINGS_FILE)
         if stored_path.exists():
             try:
                 stored_raw = json.loads(stored_path.read_text(encoding="utf-8"))
                 stored_key = str((stored_raw.get("asr") or {}).get("api_key") or "").strip()
+                stored_translate_key = str(
+                    (stored_raw.get("translate") or {}).get("api_key") or ""
+                ).strip()
             except Exception:
                 stored_key = ""
         merged_input = copy.deepcopy(payload)
@@ -266,6 +306,20 @@ def update_settings(payload: dict) -> dict:
             # No file-stored key: leave the field absent so an environment
             # key can still act as the default without being persisted.
             candidate["asr"].pop("api_key", None)
+        explicit_translate_key = ""
+        explicit_translate_change = False
+        if raw_translate is not None:
+            if raw_translate.get("clear_api_key"):
+                explicit_translate_change = True
+            elif isinstance(raw_translate.get("api_key"), str) and raw_translate["api_key"].strip():
+                explicit_translate_key = raw_translate["api_key"].strip()
+                explicit_translate_change = True
+        if explicit_translate_change:
+            candidate["translate"]["api_key"] = explicit_translate_key
+        elif stored_translate_key:
+            candidate["translate"]["api_key"] = stored_translate_key
+        else:
+            candidate["translate"].pop("api_key", None)
         asr = candidate["asr"]
         provider = asr["provider"]
         if provider == "cloud":
@@ -274,6 +328,13 @@ def update_settings(payload: dict) -> dict:
                 raise ValueError("云端 ASR 需要 http(s) 的 Base URL，例如 https://api.openai.com/v1")
             if not str(asr.get("model") or "").strip():
                 raise ValueError("云端 ASR 需要填写模型名")
+        translate_cfg = candidate["translate"]
+        if translate_cfg["provider"] == "llm":
+            url = str(translate_cfg.get("base_url") or "").strip()
+            if not (url.startswith("https://") or url.startswith("http://")):
+                raise ValueError("大模型翻译需要 http(s) 的 Base URL，例如 https://api.openai.com/v1")
+            if not str(translate_cfg.get("model") or "").strip():
+                raise ValueError("大模型翻译需要填写模型名")
         caps = capabilities()
         if candidate["background_mode"] == "demucs" and not caps["demucs"]:
             raise ValueError("Demucs 不可用：请安装 demucs-infer 并运行 scripts/download_models.py --set demucs")

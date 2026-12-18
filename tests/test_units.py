@@ -270,9 +270,11 @@ class TestSettings(unittest.TestCase):
             key
             for key in list(os.environ)
             if key.startswith("BILI_DUB_ASR_")
+            or key.startswith("BILI_DUB_LLM_")
             or key in (
                 "BILI_DUB_BACKGROUND_MODE", "BILI_DUB_DIARIZATION_MODE",
                 "BILI_DUB_DANMAKU_MODE", "BILI_DUB_TTS_ACCENT", "BILI_DUB_TTS_GENDER",
+                "BILI_DUB_TRANSLATOR",
             )
         ]
         saved = {key: os.environ.pop(key) for key in keys}
@@ -293,6 +295,9 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(public["danmaku"]["mode"], "off")
         self.assertEqual(public["tts"], {"accent": "clone", "gender": "female"})
         self.assertIn("edgeTts", public["capabilities"])
+        self.assertEqual(public["translate"]["provider"], "auto")
+        self.assertFalse(public["translate"]["api_key_set"])
+        self.assertNotIn("api_key", public["translate"])
         self.assertIn("asrProviders", public["capabilities"])
 
     def test_tts_accent_persists_and_validates(self):
@@ -314,6 +319,63 @@ class TestSettings(unittest.TestCase):
         self.assertNotEqual(us, jobs.settings_fingerprint())
         settings.update_settings({"tts": {"accent": "en-GB", "gender": "male"}})
         self.assertNotEqual(us, jobs.settings_fingerprint())
+        before_translate = jobs.settings_fingerprint()
+        settings.update_settings(
+            {
+                "translate": {
+                    "provider": "llm",
+                    "base_url": "https://llm.test/v1",
+                    "model": "mock-llm",
+                    "api_key": "sk-fingerprint-ignore",
+                }
+            }
+        )
+        after_translate = jobs.settings_fingerprint()
+        self.assertNotEqual(before_translate, after_translate)
+        settings.update_settings({"translate": {"api_key": "sk-another-key"}})
+        self.assertEqual(after_translate, jobs.settings_fingerprint())
+        settings.update_settings({"translate": {"model": "mock-llm-2"}})
+        self.assertNotEqual(after_translate, jobs.settings_fingerprint())
+
+    def test_translate_settings_mask_preserve_clear_and_validate(self):
+        saved = settings.update_settings(
+            {
+                "translate": {
+                    "provider": "llm",
+                    "base_url": "https://llm.test/v1/",
+                    "model": "mock-llm",
+                    "api_key": "sk-llm-unit-secret",
+                }
+            }
+        )
+        self.assertEqual(saved["translate"]["provider"], "llm")
+        self.assertEqual(saved["translate"]["base_url"], "https://llm.test/v1")
+        self.assertEqual(saved["translate"]["model"], "mock-llm")
+        self.assertTrue(saved["translate"]["api_key_set"])
+        self.assertNotIn("api_key", saved["translate"])
+        self.assertIn(
+            "sk-llm-unit-secret",
+            Path(config.SETTINGS_FILE).read_text(encoding="utf-8"),
+        )
+        saved = settings.update_settings({"translate": {"model": "mock-llm-2"}})
+        self.assertTrue(saved["translate"]["api_key_set"])
+        self.assertEqual(saved["translate"]["model"], "mock-llm-2")
+        self.assertIn(
+            "sk-llm-unit-secret",
+            Path(config.SETTINGS_FILE).read_text(encoding="utf-8"),
+        )
+        cleared = settings.update_settings({"translate": {"clear_api_key": True}})
+        self.assertFalse(cleared["translate"]["api_key_set"])
+        self.assertNotIn(
+            "sk-llm-unit-secret",
+            Path(config.SETTINGS_FILE).read_text(encoding="utf-8"),
+        )
+        saved = settings.update_settings({"translate": {"provider": "bogus"}})
+        self.assertEqual(saved["translate"]["provider"], "llm")
+        with self.assertRaises(ValueError):
+            settings.update_settings(
+                {"translate": {"provider": "llm", "base_url": "", "model": "x"}}
+            )
 
     def test_danmaku_mode_persists_and_ignores_invalid(self):
         saved = settings.update_settings({"danmaku": {"mode": "bilingual"}})
@@ -673,6 +735,99 @@ class TestAccentTts(unittest.TestCase):
             self.assertFalse(out.with_suffix(".edge.mp3").exists())
             self.assertEqual(engine.similarity_to_reference(out), 0.0)
             self.assertEqual(engine.voice_label, "美音 · 女声（Aria）")
+
+
+class TestTranslationQuality(unittest.TestCase):
+    @staticmethod
+    def _response(content):
+        response = mock.Mock()
+        response.raise_for_status.return_value = None
+        response.json.return_value = {"choices": [{"message": {"content": content}}]}
+        return response
+
+    def test_llm_prompt_context_structured_output_and_settings(self):
+        cfg = {
+            "provider": "llm",
+            "base_url": "https://llm.test/v1",
+            "model": "mock-llm",
+            "api_key": "sk-test-llm",
+            "fallback_to_edge": False,
+            "timeout_seconds": 30,
+        }
+        content = '```json\n{"translations":["Natural line one.","Natural line two."]}\n```'
+        with mock.patch.object(
+            translate.requests, "post", return_value=self._response(content)
+        ) as post:
+            out = translate.translate_texts(
+                ["原文一", "原文二"],
+                "zh",
+                config=cfg,
+                context=[{"source": "前文", "english": "Previous line."}],
+            )
+        self.assertEqual(out, ["Natural line one.", "Natural line two."])
+        args, kwargs = post.call_args
+        self.assertEqual(args[0], "https://llm.test/v1/chat/completions")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer sk-test-llm")
+        self.assertEqual(kwargs["json"]["model"], "mock-llm")
+        system = kwargs["json"]["messages"][0]["content"]
+        self.assertEqual(kwargs["json"]["messages"][0]["role"], "system")
+        self.assertIn("natural, idiomatic, conversational English", system)
+        self.assertIn("previous_context", system)
+        user_payload = json.loads(kwargs["json"]["messages"][1]["content"])
+        self.assertEqual(user_payload["previous_context"][0]["english"], "Previous line.")
+        self.assertEqual(user_payload["lines"][0]["source"], "原文一")
+
+    def test_llm_fallback_and_parse_contract(self):
+        self.assertEqual(
+            translate._parse_llm_translations('[{"id":0,"text":"Good."}]', 1),
+            ["Good."],
+        )
+        with self.assertRaises(translate.TranslationError):
+            translate._parse_llm_translations('{"translations":["only one"]}', 2)
+        cfg = {
+            "provider": "llm",
+            "base_url": "https://llm.test/v1",
+            "model": "mock-llm",
+            "api_key": "k",
+            "fallback_to_edge": True,
+            "timeout_seconds": 30,
+        }
+        with mock.patch.object(
+            translate, "_llm_translate", side_effect=RuntimeError("down")
+        ) as llm, mock.patch.object(
+            translate, "_edge_batch", return_value=["Fallback OK"]
+        ) as edge:
+            out = translate.translate_texts(["你好"], "zh", config=cfg)
+        self.assertEqual(out, ["Fallback OK"])
+        llm.assert_called_once()
+        edge.assert_called_once()
+        with mock.patch.object(
+            translate, "_llm_translate", side_effect=RuntimeError("down")
+        ), mock.patch.object(translate, "_edge_batch") as edge:
+            with self.assertRaises(translate.TranslationError):
+                translate.translate_texts(
+                    ["你好"], "zh", config=dict(cfg, fallback_to_edge=False)
+                )
+            edge.assert_not_called()
+
+    def test_auto_provider_without_llm_config_uses_free_edge(self):
+        cfg = {
+            "provider": "auto",
+            "base_url": "",
+            "model": "",
+            "api_key": "",
+            "fallback_to_edge": True,
+            "timeout_seconds": 30,
+        }
+        with mock.patch.object(
+            translate.requests, "post"
+        ) as post, mock.patch.object(
+            translate, "_edge_batch", return_value=["Free OK"]
+        ) as edge:
+            out = translate.translate_texts(["你好"], "zh", config=cfg)
+        self.assertEqual(out, ["Free OK"])
+        edge.assert_called_once()
+        post.assert_not_called()
 
 
 if __name__ == "__main__":

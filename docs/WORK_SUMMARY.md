@@ -1,4 +1,4 @@
-# 工作总结：Bili English Dub（0.1.0 → 0.3.4）
+# 工作总结：Bili English Dub（0.1.0 → 0.3.5）
 
 更新时间：2026-12-19。本文总结从原型到长视频滚动配音及增强功能的主要工作、实测数据与遗留问题。详细使用说明见仓库根目录 [README](../README.md)；选型调研见 [RESEARCH](RESEARCH.md)。
 
@@ -90,6 +90,16 @@
 - **验证**：42 项离线单测（新增口音持久化/非法值、引擎映射与选择、假 edge_tts+假解码验证 wav 输出/临时文件清理、任务缓存指纹对音频设置与显示设置的区分）。UI 初始 clone/female 且声音禁用 → UI 选 en-US/female 保存 → 后端持久化、声音选择启用。真实预览：`j-061a9fed` 美音女声 Aria（20s，2 句，0 失败，ttsDevice=edge，similarity null，diarization reason accent_mode）；切 en-GB/male 后同一请求 **force=false** 新建 `j-def362c1`（英音男声 Ryan，20s，2句，0失败，新 job id），证明缓存指纹生效。测试后已把 `tts` 恢复为 clone/female；未覆盖用户其他设置。
 - **限制**：美音/英音需联网；使用标准在线英文声音，不保留原说话人音色（不能同时得到原音色+标准口音）；Edge 失败沿用单句重试/跳过行为；只有英文字幕文本发送给 Edge TTS，不发送源音频或 API key；默认原声克隆仍可离线。
 
+### 0.3.5 新增：字幕翻译质量设置（免费 Edge / OpenAI 兼容大模型 + 上下文）
+
+- **问题**：默认翻译是免费 Edge 逐句直译，无上下文、无风格要求；现有 LLM 分支只读环境变量且提示词简单，用户无法在设置里选择或填写自己的模型。Google 免费端点在本网络不可达，未加入。
+- **设置**：`translate.provider ∈ {auto, edge, llm}`（默认 auto，可用 `BILI_DUB_TRANSLATOR` 作为默认）；LLM `base_url`（可填 `/v1` 根或完整 `/chat/completions`）、`model`、`api_key`（只本机保存、GET 只返回 `api_key_set`、支持清除）、`fallback_to_edge`、`timeout_seconds`。环境变量 `BILI_DUB_LLM_BASE_URL/MODEL/API_KEY` 仍可作为默认；`llm` 模式校验 http(s) URL 与模型名。设置面板新增“字幕翻译”区及 LLM 字段，edge 模式隐藏字段；选项与回填/保存适配共享 UI。
+- **提示词与解析**：`translate.py` 的 LLM 调用改为 system+user 消息：要求自然、口语化、适合配音的英语，保持名称/数字/游戏术语/语气/事实一致，不增删/合并/重排，长句可用一到两句简洁英语表达，并保持 `ZXQTERM0QZX` 类占位符。user 内容为 JSON：`source_language`、`previous_context`（最近 8 对原文/英文）与带 id 的 `lines`。输出要求 `{"translations":[...]}`；解析接受裸数组/对象数组/代码围栏，验证条数与英文非空，失败触发回退。LLM 失败且 `fallback_to_edge=true` 时回退 Edge→MyMemory；关闭回退则抛 `TranslationError`；`provider=edge` 也可回退 MyMemory。
+- **上下文**：`translate_texts(...)` 新增 `config`、`context`；pipeline 与 streaming 在任务开始快照 translate 设置并传入。流式在成功翻译后保存最近 8 对 source/english，传给下一块 LLM 请求。结果增加 `translationProvider`/`translationModel`。仅字幕翻译用设置；弹幕模块继续走免费路径（调用不传 config）。
+- **缓存指纹**：`jobs.settings_fingerprint()` 纳入 translate 的 provider/base_url/model/fallback_to_edge（排除 api_key/超时与显示样式），切换翻译方式/模型不再复用旧译文任务。
+- **验证**：46 项离线单测（新增 translate 设置脱敏/保留/清除/校验、LLM 提示词+上下文+结构化 JSON 解析、回退与无回退报错、auto 无 LLM 配置走 Edge、缓存指纹翻译项）；真实免费 Edge 3 条翻译成功。本地 mock OpenAI 兼容 LLM（127.0.0.1:8902）：Chromium 扩展 UI 初始 auto/字段可见，保存 `llm` + mock Base URL/模型/key 后后端脱敏（`api_key_set=true`、GET 无明文）、UI 显示“已保存（留空保持不变）”；30 秒预览 `j-7bbdff7e` 4 条 cue 全部来自 mock、0 失败、translationProvider=llm/translationModel=mock-llm，mock 请求带 Authorization/口语提示词/上下文说明/4 行；45 秒流式 `j-085d05c1` 2 块 9 句 0 失败，第二次请求 `previous_context_count=3`（首块 0），证明跨块上下文传递。测试后恢复 translate=auto/空字段/清 key，未覆盖其他用户设置。
+- **限制**：LLM 只用本地 mock 验证集成与协议，未用真实厂商模型/key 测量译文质量、费用或延迟；用户需自备 OpenAI 兼容端点；免费 Edge 仍逐句直译；弹幕不走 LLM；LLM 上下文仅最近 8 对；失败默认回退免费翻译，关闭回退会报错；API key 仅保存在本机 `runtime/settings.json` 并发送到配置的 LLM 端点。
+
 ## 3. 实测数据
 
 | 测试 | 配置 | 结果 |
@@ -117,7 +127,9 @@
 | 0.3.3 切块修复回归 | 同一视频 BV1BYh46WEtE、起点 98.33 秒、stream=true、force（j-9d9fcd15） | 8 块 / 24 句；116.8 秒；7 个块边界的 last-prev 与 first-next 连续词重叠均为 0（旧任务 160.6 秒重复句消失）；运行日志出现“块尾延后 1.17s 至 02:18”。同时观察到 1 次 TTS 失败被跳过、音乐性重的块 ASR 分段波动使总句数少于旧任务（24 vs 29）；不是切块重复，属于既有的识别/合成稳定性问题。 |
 | 0.3.4 英语口音 E2E | 20 秒预览，BV1PkC7zSE2z | 美音女声 Aria（j-061a9fed）2 句/0 失败/Edge TTS；英音男声 Ryan（j-def362c1，force=false 新任务）2 句/0 失败；均为 ttsDevice=edge、similarity=null、referenceMode=accent；diarization 跳过（accent_mode） |
 | 0.3.4 UI/缓存 | Chromium 扩展 + settings API + jobs 指纹 | UI 初始 clone/female 声音禁用 → 选 en-US/female 保存成功并启用；设置变化后相同请求不再复用旧任务 |
-| 单元测试 | 离线 | 42/42 通过（新增口音设置/引擎映射/Edge 合成 mock/任务缓存指纹测试；此前的切块、字幕样式、弹幕、设置、ASR、分离、说话人、TTS 测试继续通过） |
+| 0.3.5 翻译质量 UI + 预览 E2E | Chromium 扩展 + 本地 mock OpenAI 兼容 LLM | UI auto 默认→保存 llm（mock URL/模型/key，GET 脱敏）；30s 预览 j-7bbdff7e：4 句全为 mock 译文、0 失败、translationProvider=llm/mock-llm；mock 收到带 Auth/自然口语提示词/上下文说明的请求 |
+| 0.3.5 流式上下文 E2E | 45s 流式（BV1PkC7zSE2z），mock LLM | j-085d05c1：2 块 9 句 0 失败；mock 两次请求 previous_context 0 → 3，第二块携带第一块台词作为上下文 |
+| 单元测试 | 离线 | 46/46 通过（新增 translate 设置脱敏/校验、LLM 提示词/上下文/解析/回退、auto 免费路径、缓存指纹翻译项；此前的口音、切块、字幕样式、弹幕、设置、ASR、分离、说话人、TTS 测试继续通过） |
 
 口径提醒：音色相似度是 Chatterbox VoiceEncoder 余弦值，不是人工听感/MOS；“回听 WER”由 faster-whisper 对合成英语音轨再转写后与字幕比较，属于模型链自检，不是人工校对。
 
@@ -143,6 +155,7 @@
 - **字幕样式**：0.3.2 可拖动英文字幕并调字号/颜色/底色，但只在英语字幕显示时可拖，不支持每句单独样式/描边颜色/自定义边框；拖动/样式交互在 Chromium 扩展验证，桌面客户端只读确认新控件。旧注入页面可能需要真实刷新/重开视频才能加载新 core。
 - **流式切块边界**：0.3.3 已修复跨块句重复/裁剪；句尾若超过 1.2 秒上下文窗口仍可能截断（不会重复）。纯音乐/无语音块没有 cue 属正常（不会给音乐配音）；B 站原生字幕/烧录字幕不由切块处理。
 - **英语口音**：0.3.4 提供美音/英音（Edge 在线神经语音，4 个声音），但不再克隆原说话人音色且需联网；Edge 失败按单句重试/跳过。若要保留原音色或完全离线，选「原声克隆」。声纹余弦不适用于口音预设（`similarity=null`）。
+- **字幕翻译质量**：0.3.5 默认仍是免费 Edge 逐句直译；LLM 模式需用户自备 OpenAI 兼容端点/key，质量取决于模型且可能有费用/延迟；仅本地 mock 验证了集成，未实测真实厂商模型译文质量。弹幕翻译不使用该设置；LLM 失败默认回退免费翻译。
 - **原生字幕**：烧录在视频里的中文字幕无法被音轨替换去除；英语字幕是额外叠层。
 
 ## 6. 相关文件
@@ -150,5 +163,5 @@
 - [README](../README.md)：精简版安装、使用、API、配置与限制。
 - [Agent skill](../skills/bili-english-dub/SKILL.md)：给 agent 使用的操作/修改指南。
 - [架构参考](../skills/bili-english-dub/references/architecture.md) 与 [运维参考](../skills/bili-english-dub/references/operations.md)。
-- [实测摘要](../samples/stream-259-summary.json)、[回听 QA](../samples/stream-259-qa.json)、[Turbo 基准](../samples/turbo-benchmark.json)、[755 秒视频前 120 秒效率数据](../samples/efficiency-bv1r119.json)、[0.3.0 功能实测](../samples/features-0.3.json)、[0.3.1 弹幕实测](../samples/danmaku-0.3.1.json)、[0.3.2 字幕样式实测](../samples/subtitle-style-0.3.2.json)、[0.3.3 切块修复回归](../samples/stream-seam-fix-0.3.3.json)、[0.3.4 英语口音实测](../samples/accent-voices-0.3.4.json)。
-- 源码：`backend/settings.py`、`backend/asr.py`、`backend/separate.py`、`backend/diarize.py`、`backend/danmaku.py`、`backend/streaming.py`、`backend/pipeline.py`、`backend/tts.py`、`backend/jobs.py`、`extension/core.js`、`desktop/adapter.js`、`extension/content.js`、`extension/background.js`、`scripts/download_models.py`。
+- [实测摘要](../samples/stream-259-summary.json)、[回听 QA](../samples/stream-259-qa.json)、[Turbo 基准](../samples/turbo-benchmark.json)、[755 秒视频前 120 秒效率数据](../samples/efficiency-bv1r119.json)、[0.3.0 功能实测](../samples/features-0.3.json)、[0.3.1 弹幕实测](../samples/danmaku-0.3.1.json)、[0.3.2 字幕样式实测](../samples/subtitle-style-0.3.2.json)、[0.3.3 切块修复回归](../samples/stream-seam-fix-0.3.3.json)、[0.3.4 英语口音实测](../samples/accent-voices-0.3.4.json)、[0.3.5 翻译质量实测](../samples/translation-quality-0.3.5.json)。
+- 源码：`backend/settings.py`、`backend/asr.py`、`backend/translate.py`、`backend/separate.py`、`backend/diarize.py`、`backend/danmaku.py`、`backend/streaming.py`、`backend/pipeline.py`、`backend/tts.py`、`backend/jobs.py`、`extension/core.js`、`desktop/adapter.js`、`extension/content.js`、`extension/background.js`、`scripts/download_models.py`。

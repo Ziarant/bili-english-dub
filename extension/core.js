@@ -204,6 +204,21 @@
       f.asrClearKey.checked = false;
       f.asrApiKey.placeholder = asr.api_key_set ? "已保存（留空保持不变）" : "sk-...";
       f.asrClearKey.parentNode.style.display = asr.api_key_set ? "flex" : "none";
+      var tr = settings.translate || {};
+      var trProvider =
+        ["auto", "llm"].indexOf(tr.provider) >= 0
+          ? tr.provider
+          : (tr.provider === "edge" ? "edge" : "auto");
+      f.translatorSelect.value = trProvider;
+      f.translateBaseUrl.value = tr.base_url || "";
+      f.translateModel.value = tr.model || "";
+      f.translateApiKey.value = "";
+      f.translateClearKey.checked = false;
+      f.translateApiKey.placeholder = tr.api_key_set
+        ? "已保存（留空保持不变）"
+        : "API Key（本地模型可留空）";
+      f.translateClearKey.parentNode.style.display = tr.api_key_set ? "flex" : "none";
+      f.translateFallback.checked = tr.fallback_to_edge !== false;
       f.bgSelect.value = settings.background_mode || "side_channel";
       f.diarSelect.value = settings.diarization_mode || "off";
       f.danmakuSelect.value = danmakuMode;
@@ -259,6 +274,8 @@
     if (!S.settingsFields) return;
     S.settingsFields.cloudBox.style.display =
       S.settingsFields.asrProvider.value === "cloud" ? "block" : "none";
+    S.settingsFields.translateBox.style.display =
+      S.settingsFields.translatorSelect.value === "edge" ? "none" : "block";
     var edgeAvailable = !S.settingsMeta || S.settingsMeta.edgeTts !== false;
     if (S.settingsFields.voiceGender) {
       S.settingsFields.voiceGender.disabled =
@@ -717,6 +734,14 @@
         fallback_to_local: !!f.asrFallback.checked,
         timeout_seconds: (S.settings && S.settings.asr && S.settings.asr.timeout_seconds) || 120,
       },
+      translate: {
+        provider: f.translatorSelect.value,
+        base_url: f.translateBaseUrl.value.trim(),
+        model: f.translateModel.value.trim(),
+        fallback_to_edge: !!f.translateFallback.checked,
+        timeout_seconds:
+          (S.settings && S.settings.translate && S.settings.translate.timeout_seconds) || 90,
+      },
       background_mode: f.bgSelect.value,
       diarization_mode: f.diarSelect.value,
       tts: { accent: f.accentSelect.value, gender: f.voiceGender.value },
@@ -728,6 +753,9 @@
     var apiKey = f.asrApiKey.value.trim();
     if (apiKey) payload.asr.api_key = apiKey;
     if (f.asrClearKey.checked) payload.asr.clear_api_key = true;
+    var translateApiKey = f.translateApiKey.value.trim();
+    if (translateApiKey) payload.translate.api_key = translateApiKey;
+    if (f.translateClearKey.checked) payload.translate.clear_api_key = true;
     f.saveBtn.disabled = true;
     f.status.textContent = "正在保存…";
     try {
@@ -1050,6 +1078,45 @@
     cloudBox.style.display = "none";
     settingsBody.appendChild(cloudBox);
 
+    settingsBody.appendChild(el("div", "bed-settings-subhead", "字幕翻译"));
+    var translatorSelect = document.createElement("select");
+    translatorSelect.className = "bed-select bed-setting-select";
+    selectOption(translatorSelect, "auto", "自动（配置 LLM 时优先）");
+    selectOption(translatorSelect, "edge", "免费 Edge（快速）");
+    selectOption(translatorSelect, "llm", "大模型（OpenAI 兼容，更自然）");
+    settingsBody.appendChild(settingRow("翻译方式", translatorSelect));
+    var translateBox = el("div", "bed-settings-cloud");
+    var translateBaseUrl = makeInput("url", "https://api.openai.com/v1");
+    translateBox.appendChild(stackedInput("LLM Base URL（兼容 /chat/completions）", translateBaseUrl));
+    var translateModel = makeInput("text", "gpt-4o-mini");
+    translateBox.appendChild(stackedInput("LLM 模型", translateModel));
+    var translateApiKey = makeInput("password", "API Key（本地模型可留空）");
+    translateApiKey.autocomplete = "off";
+    translateBox.appendChild(stackedInput("LLM API Key（只保存在本机）", translateApiKey));
+    var translateClearLabel = el("label", "bed-check-row");
+    var translateClearKey = document.createElement("input");
+    translateClearKey.type = "checkbox";
+    translateClearLabel.appendChild(translateClearKey);
+    translateClearLabel.appendChild(el("span", "", "清除已保存的翻译 API Key"));
+    translateClearLabel.style.display = "none";
+    translateBox.appendChild(translateClearLabel);
+    var translateFallbackLabel = el("label", "bed-check-row");
+    var translateFallback = document.createElement("input");
+    translateFallback.type = "checkbox";
+    translateFallback.checked = true;
+    translateFallbackLabel.appendChild(translateFallback);
+    translateFallbackLabel.appendChild(el("span", "", "大模型失败时回退免费 Edge"));
+    translateBox.appendChild(translateFallbackLabel);
+    translateBox.style.display = "block";
+    settingsBody.appendChild(translateBox);
+    settingsBody.appendChild(
+      el(
+        "div",
+        "bed-settings-hint",
+        "大模型能利用前文语境、翻译更自然；仅用于字幕，弹幕仍用免费翻译。Base URL 兼容 OpenAI /chat/completions。"
+      )
+    );
+
     var bgSelect = document.createElement("select");
     bgSelect.className = "bed-select bed-setting-select";
     selectOption(bgSelect, "side_channel", "侧声道（默认，快）");
@@ -1183,6 +1250,13 @@
       asrApiKey: asrApiKey,
       asrFallback: asrFallback,
       asrClearKey: asrClearKey,
+      translatorSelect: translatorSelect,
+      translateBox: translateBox,
+      translateBaseUrl: translateBaseUrl,
+      translateModel: translateModel,
+      translateApiKey: translateApiKey,
+      translateFallback: translateFallback,
+      translateClearKey: translateClearKey,
       bgSelect: bgSelect,
       diarSelect: diarSelect,
       accentSelect: accentSelect,
@@ -1200,6 +1274,7 @@
       saveBtn: saveSettingsButton,
     };
     asrProvider.addEventListener("change", syncSettingsUi);
+    translatorSelect.addEventListener("change", syncSettingsUi);
     accentSelect.addEventListener("change", syncSettingsUi);
     subtitleCheck.addEventListener("change", function () {
       applySubtitleVisibility(subtitleCheck.checked);
