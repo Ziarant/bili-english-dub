@@ -204,6 +204,10 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(public["background_mode"], "side_channel")
         self.assertEqual(public["diarization_mode"], "off")
         self.assertTrue(public["subtitles"]["show"])
+        self.assertEqual(public["subtitles"]["font_scale"], 1.0)
+        self.assertEqual(public["subtitles"]["color"], "#FFFFFF")
+        self.assertTrue(public["subtitles"]["background"])
+        self.assertEqual((public["subtitles"]["x"], public["subtitles"]["y"]), (0.5, 0.68))
         self.assertEqual(public["danmaku"]["mode"], "off")
         self.assertIn("asrProviders", public["capabilities"])
 
@@ -214,6 +218,35 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(saved["danmaku"]["mode"], "replace")
         saved = settings.update_settings({"danmaku": {"mode": "bogus"}})
         self.assertEqual(saved["danmaku"]["mode"], "replace")
+
+    def test_subtitle_style_clamps_persists_and_keeps_fields(self):
+        saved = settings.update_settings(
+            {
+                "subtitles": {
+                    "font_scale": 9,
+                    "color": "#00ffaa",
+                    "background": False,
+                    "x": -1,
+                    "y": 0.99,
+                }
+            }
+        )
+        sub = saved["subtitles"]
+        self.assertEqual(sub["font_scale"], 1.8)
+        self.assertEqual(sub["color"], "#00FFAA")
+        self.assertFalse(sub["background"])
+        self.assertEqual(sub["x"], 0.08)
+        self.assertEqual(sub["y"], 0.94)
+        # Invalid values are ignored; a partial show update keeps the style.
+        saved = settings.update_settings(
+            {"subtitles": {"show": False, "color": "red", "font_scale": "NaN", "x": 0.4}}
+        )
+        sub = saved["subtitles"]
+        self.assertFalse(sub["show"])
+        self.assertEqual(sub["color"], "#00FFAA")
+        self.assertEqual(sub["font_scale"], 1.8)
+        self.assertEqual(sub["x"], 0.4)
+        self.assertEqual(sub["y"], 0.94)
 
     def test_cloud_key_is_masked_preserved_and_cleared(self):
         saved = settings.update_settings(

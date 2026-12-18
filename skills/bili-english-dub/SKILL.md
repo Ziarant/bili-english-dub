@@ -1,6 +1,6 @@
 ---
 name: bili-english-dub
-description: Install, operate, verify, or extend Bili English Dub — a local Bilibili English dubbing pipeline with local or OpenAI-compatible cloud ASR, translation, zero-shot voice cloning with Chatterbox Turbo, rolling block pre-generation, optional Demucs vocal/accompaniment separation, polyvoice speaker diarization, live danmaku translation, and synchronized playback through the official Windows desktop client or a Chrome MV3 extension. Use when the user wants to dub a Bilibili video into English with this project, configure ASR/subtitles/danmaku/voice options, set up or troubleshoot the backend/desktop bridge/extension, or modify the streaming dubbing pipeline and its tests.
+description: Install, operate, verify, or extend Bili English Dub — a local Bilibili English dubbing pipeline with local or OpenAI-compatible cloud ASR, translation, zero-shot voice cloning with Chatterbox Turbo, rolling block pre-generation, optional Demucs vocal/accompaniment separation, polyvoice speaker diarization, live danmaku translation, draggable subtitle styling, and synchronized playback through the official Windows desktop client or a Chrome MV3 extension. Use when the user wants to dub a Bilibili video into English with this project, configure ASR, subtitle/danmaku style, and voice options, set up or troubleshoot the backend/desktop bridge/extension, or modify the streaming dubbing pipeline and its tests.
 ---
 
 # Bili English Dub
@@ -13,9 +13,10 @@ Turns a playing Bilibili video into **English speech + English subtitles** while
 - Chrome MV3 extension: same shared UI, backend fetched through the service worker and cached as `blob:` URLs.
 - Local FastAPI backend: public Bilibili audio stream → faster-whisper → translation → Chatterbox voice clone → timeline alignment → background mix → blocks + subtitles.
 - Long videos: **rolling pre-generation** (`stream=true`) publishes an audio block whenever it is ready; the player starts with the first block, keeps playing new blocks ahead, pauses automatically at `readyUntil` if it catches up, and resumes when a new block arrives.
-- Runtime settings (persisted in `runtime/settings.json`, API `GET/PUT /api/settings`, UI panel "设置"): ASR provider (`local` or `cloud`), OpenAI-compatible base URL/model/key/fallback, background mode (`side_channel`, `demucs`, `off`), `diarization_mode` (`off`/`auto`), subtitle visibility, `danmaku.mode` (`off`/`bilingual`/`replace`).
+- Runtime settings (persisted in `runtime/settings.json`, API `GET/PUT /api/settings`, UI panel "设置"): ASR provider (`local` or `cloud`), OpenAI-compatible base URL/model/key/fallback, background mode (`side_channel`, `demucs`, `off`), `diarization_mode` (`off`/`auto`), subtitle visibility, `danmaku.mode` (`off`/`bilingual`/`replace`), and subtitle overlay style/position (`subtitles.font_scale`, `color`, `background`, `x`, `y`).
 - Optional enhancements: Demucs separates vocals/accompaniment; polyvoice diarization can assign per-speaker voice references and switch model conditionals per cue. Both are experimental and selected per job; defaults keep old behavior.
 - Live danmaku translation (0.3.1, experimental): `danmaku.mode` = `off` / `bilingual` (original + ` | ` + English) / `replace` (English only). Uses `POST /api/danmaku/translate` and the shared UI's DOM observer; independent of dubbing jobs and applies immediately after saving settings.
+- Subtitle overlay style (0.3.2): drag the visible English subtitle directly on the video to reposition it; "设置 → 字幕样式" controls font size 60%–180%, text color, dark backdrop on/off, and "恢复默认样式". Position/size/color/background persist in `subtitles` and apply immediately; the overlay only covers the English captions, not burned-in/native subtitles.
 
 This is **buffered pre-generation**, not word-level simultaneous interpretation. Do not promise zero startup latency or real-time speed on untested hardware.
 
@@ -56,6 +57,7 @@ In the panel:
 - When `readyUntil` is reached, the core pauses the video, shows `等待下一段…` / buffer note, and auto-resumes when the next block is polled. `停止生成` cancels at the next cue/block boundary and keeps generated blocks. Navigating to another video cancels the old session.
 - In "设置": choose ASR provider/endpoint/model/key, background mode, speaker mode and subtitle visibility, then "保存设置" (applies to new jobs). "隐藏英文字幕 / 显示英文字幕" toggles the overlay immediately and persists; SRT remains downloadable.
 - In "设置" → "弹幕翻译": choose 关闭 / 原文后追加英文（双语）/ 替换为英文 and save; it takes effect immediately without regenerating a dub. Only player DOM danmaku are handled; danmaku text is sent to the configured translation service while enabled.
+- To fix overlapping English subtitles: drag the displayed English subtitle box anywhere inside the video (pause on a cue to make it easier), or expand "设置 → 字幕样式" and adjust the font size slider, text color picker, backdrop checkbox, or click "恢复默认样式". Changes preview live and auto-save (`subtitles.x/y/font_scale/color/background`).
 - Never set `video.muted = true`: the official client zeroes `video.volume`. Use the existing Web Audio `GainNode`; English volume is separate.
 
 For Chrome extension setup and API examples, see `references/operations.md`.
@@ -72,11 +74,11 @@ For Chrome extension setup and API examples, see `references/operations.md`.
 | Optional separation / diarization | `backend/separate.py`, `backend/diarize.py`; multi-reference cache in `backend/tts.py` |
 | Short preview pipeline | `backend/pipeline.py` |
 | Rolling long-video session | `backend/streaming.py` |
-| Shared UI, playback, buffering | `extension/core.js`, `extension/core.css` |
+| Shared UI, playback, subtitle overlay/style/drag, buffering | `extension/core.js`, `extension/core.css` |
 | Chrome MV3 adapter | `extension/content.js`, `extension/background.js` |
 | Desktop injection / adapter | `desktop/bridge.mjs`, `desktop/adapter.js` |
 | Setup, run, export, models | `scripts/*.ps1`, `scripts/download_models.py`, `scripts/export_demo.py` |
-| Tests / metrics | `tests/test_units.py`, `samples/danmaku-0.3.1.json`, `samples/features-0.3.json`, `samples/stream-259-summary.json`, `samples/efficiency-bv1r119.json` |
+| Tests / metrics | `tests/test_units.py`, `samples/subtitle-style-0.3.2.json`, `samples/danmaku-0.3.1.json`, `samples/features-0.3.json`, `samples/stream-259-summary.json`, `samples/efficiency-bv1r119.json` |
 
 ## Invariants and guardrails
 
@@ -92,6 +94,7 @@ For Chrome extension setup and API examples, see `references/operations.md`.
 - TTS multi-reference cache: `prepare_reference(wav, key=..., meta=...)` stores `model.conds` + embedding; `use_reference(key)` swaps `model.conds` before each cue. Verified with a synthetic two-speaker clip and real Turbo, not yet on a real multi-speaker Bilibili episode. Subtitle hide affects only the overlay (not SRT or audio).
 - Danmaku translation must only touch `.bili-danmaku-x-dm` elements with direct text (no element children). It observes `childList` + `characterData`: Bilibili reuses these DOM nodes, so externally changed text must discard old per-node state and never restore an old `--translateX` over Bilibili's newly calculated value. Batch responses must be matched by original text key. Bilingual appends after original; replace shows English only; mode `off` restores original text and original motion variable. Pure Latin/number/emoji lines are left alone. Never require the dubbing job to be running.
 - Danmaku backend: `POST /api/danmaku/translate` accepts at most 20 strings (300 chars each), normalizes whitespace, groups Chinese/Japanese/Korean separately through the existing translation provider/fallback, skips non-CJK text, dedupes and uses an in-memory LRU (2000). Never log raw danmaku or translated text with user identifiers; do not write danmaku content into public samples. Only DOM-rendered plain danmaku are supported; advanced/SVG/canvas danmaku and burned-in subtitles cannot be changed.
+- Subtitle style/position: `subtitles` defaults are `show=true, font_scale=1.0, color="#FFFFFF", background=true, x=0.5, y=0.68`. Backend clamps font_scale 0.6–1.8, x 0.08–0.92, y 0.06–0.94, accepts only `#RRGGBB` colors and ignores non-finite numbers. Partial updates (for example only `show`) must not reset style fields. The overlay is centered at `(video.left + x*video.width, video.top + y*video.height)` with `translate(-50%,-50%)`; width = min(0.84*videoWidth, 2*min(x,1-x)*videoWidth − 14) so edge positions wrap instead of overflowing. Only `.bed-subtitle-text` gets pointer events; do not put pointer events on the full-width transparent outer box. Drag uses normalized deltas, only persists on pointerup if moved, keeps the overlay visible while dragging (hideSubtitle returns early if a drag is active), and saves automatically. Font size = clamp(videoWidth*0.0285*font_scale, 14, 96) px. Style inputs preview live and persist on `change`; `persistSubtitleStyle` must not overwrite concurrent newer local changes from a late response.
 - Keep subprocess calls / PowerShell scripts ASCII where possible (Windows PowerShell 5.1 without BOM misreads non-ASCII). The Chinese client process name is built with `[regex]::Unescape(...)`.
 - Public repository hygiene: models and runtime artifacts are ignored; `samples/` media/screenshots/raw transcripts are ignored. Do not remove that boundary when publishing.
 
@@ -102,7 +105,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Currently **35 unit tests** cover danmaku settings validation, language grouping/dedupe/cache, request limits, plus settings/key masking, cloud ASR request parsing against a local mock with fallback, mix modes, speaker assignment/reference building, TTS conditional switching, cookie header safety, glossary protection, text splitting, block choice and segment clipping — no GPU needed. End-to-end evidence for 0.3.0 is in `samples/features-0.3.json`; 0.3.1 danmaku evidence is in `samples/danmaku-0.3.1.json`.
+Currently **36 unit tests** cover subtitle style clamping/persistence, danmaku settings validation, language grouping/dedupe/cache, request limits, plus settings/key masking, cloud ASR request parsing against a local mock with fallback, mix modes, speaker assignment/reference building, TTS conditional switching, cookie header safety, glossary protection, text splitting, block choice and segment clipping — no GPU needed. End-to-end evidence for 0.3.0 is in `samples/features-0.3.json`; 0.3.1 danmaku evidence is in `samples/danmaku-0.3.1.json`; 0.3.2 subtitle style evidence is in `samples/subtitle-style-0.3.2.json`.
 
 For changes to streaming/playback, run a real streaming job (public video, e.g. `stream=true,start=0`) and verify in the extension or desktop page:
 
@@ -115,6 +118,8 @@ For changes to streaming/playback, run a real streaming job (public video, e.g. 
 For settings/features, also verify: UI "设置" saves and backend `/api/settings` reflects masked keys; provider `cloud` shows/hides endpoint fields; subtitle button hides/shows overlay and persists `subtitles.show`; `demucs` job result reports `backgroundMode=demucs`; diarization fallback is recorded in `result.diarization`/`speakers`.
 
 For danmaku translation, verify: UI select offers `off`/`bilingual`/`replace` and persists `danmaku.mode`; real `.bili-danmaku-x-dm` nodes show original + ` | ` + English in bilingual mode (and adjust `--translateX` for longer text), English-only in replace mode, and original text + original `--translateX` after switching off; simulate node reuse by replacing a translated node's text and `--translateX` and confirm the new text is translated and later restored to the new values, not the old bullet. Also exercise at least one mode from the real browser tab since desktop live playback may be in use by the user.
+
+For subtitle styling, verify on a cue that is actually visible: baseline center equals `(video.left + 0.5*w, video.top + 0.68*h)` and default font size is `clamp(w*0.0285,17,40)`; adjusting the slider to 150 changes font size ×1.5; color/background controls update computed color and `.bed-subtitle[data-background="off"]`; a real pointer drag (or CDP mouse events) changes the overlay center, position readout, and backend `subtitles.x/y` consistently; "恢复默认样式" resets font/color/background/position; a fresh profile or reload loads saved custom values and applies them when a cue renders. Avoid leaving test styles in the user's settings: snapshot settings first and restore them afterwards.
 
 If testing the live desktop, remember that a user-paused video is intentionally not auto-played; use the play button (or a trusted click) if you need to check desktop playback. All reusable commands and expected results are in `references/operations.md`.
 

@@ -1,0 +1,89 @@
+{
+  "version": "0.3.2",
+  "testedAt": "2026-12-19",
+  "feature": "English subtitle overlay: drag position, font size, color, background, restore defaults",
+  "settings": {
+    "defaults": {
+      "show": true,
+      "font_scale": 1.0,
+      "color": "#FFFFFF",
+      "background": true,
+      "x": 0.5,
+      "y": 0.68
+    },
+    "ranges": {
+      "font_scale": [0.6, 1.8],
+      "x": [0.08, 0.92],
+      "y": [0.06, 0.94]
+    },
+    "notes": "x/y are the normalized center of the subtitle overlay relative to the video rect. color is #RRGGBB. Font size px = clamp(videoWidth * 0.0285 * font_scale, 14, 96)."
+  },
+  "browser_ui_test": {
+    "browser": "Playwright Chromium with unpacked MV3 extension",
+    "preview": "30s preview generated via panel UI; 5 cues",
+    "video_rect_px_approx": {"left": 57.5, "top": 168, "width": 872, "height": 491},
+    "baseline": {
+      "range_control": 100,
+      "font_px": 24.852,
+      "color_rgb": "rgb(255, 255, 255)",
+      "background_rgba": "rgba(6, 9, 17, 0.8)",
+      "center_px": [493.5, 501.9],
+      "position_readout": "水平 50% · 垂直 68%"
+    },
+    "style_adjust_via_ui": {
+      "font_scale": 1.5,
+      "font_px": 37.278,
+      "color": "#FFD400",
+      "color_rgb": "rgb(255, 212, 0)",
+      "background": false,
+      "background_rgba": "rgba(0, 0, 0, 0)",
+      "backend_persisted": {"show": true, "font_scale": 1.5, "color": "#FFD400", "background": false, "x": 0.5, "y": 0.68}
+    },
+    "drag": {
+      "method": "CDP Input.dispatchMouseEvent mousePressed/mouseMoved/mouseReleased",
+      "from_px": [493.5, 501.9],
+      "to_px": [319.1, 305.5],
+      "normalized": [0.3, 0.28],
+      "position_readout": "水平 30% · 垂直 28%",
+      "backend_xy": [0.3, 0.28],
+      "actual_center_px": [319.1, 305.5]
+    },
+    "reset_via_ui": {
+      "range_control": 100,
+      "color": "#ffffff",
+      "background": true,
+      "font_px": 24.852,
+      "position_readout": "水平 50% · 垂直 68%",
+      "center_px": [493.5, 501.9],
+      "backend_reset": {"font_scale": 1.0, "color": "#FFFFFF", "background": true, "x": 0.5, "y": 0.68}
+    },
+    "persistence_reload": {
+      "set_via_api": {"show": true, "font_scale": 1.2, "color": "#00FFAA", "background": false, "x": 0.25, "y": 0.30},
+      "fresh_profile_loaded_controls": {"range": 120, "color": "#00ffaa", "background": false, "position_readout": "水平 25% · 垂直 30%"},
+      "rendered_after_enabling_show_in_ui": {
+        "font_px": 29.8224,
+        "color_rgb": "rgb(0, 255, 170)",
+        "background_rgba": "rgba(0, 0, 0, 0)",
+        "center_px": [275.5, 315.3],
+        "expected_center_px": [275.5, 315.3]
+      },
+      "note": "During testing, the actively used desktop client overwrote subtitles.show=false. After enabling show in the test UI, the saved custom style rendered exactly; the user's original settings were restored afterwards."
+    }
+  },
+  "desktop_client": {
+    "core_version_loaded": "0.3.2",
+    "has_style_controls": true,
+    "range_value": "100",
+    "color_value": "#ffffff",
+    "subtitle_state_after_restore": {"show": false, "font_scale": 1.0, "color": "#FFFFFF", "background": true, "x": 0.5, "y": 0.68},
+    "danmaku_mode_after_restore": "replace",
+    "note": "The existing Electron player page kept an old cached core after location.reload(); a real navigation with a cache-busting query loaded the 0.3.2 core. Verified read-only because the desktop user was actively playing videos."
+  },
+  "unit_tests": 36,
+  "notes": [
+    "English subtitle overlay only; original burned-in subtitles cannot be removed. Dragging moves the English overlay so it can be placed away from other text.",
+    "Position is stored normalized to the current video rect and clamped inside the video; overlay width is constrained to stay within the video when dragged toward edges.",
+    "Only the visible text element receives pointer events so the transparent overlay does not block video clicks outside the text.",
+    "No subtitle cue text or video frames are included in this metrics file."
+  ]
+}

@@ -5,7 +5,9 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import math
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -83,7 +85,14 @@ def defaults() -> dict:
         },
         "background_mode": background,
         "diarization_mode": diarization,
-        "subtitles": {"show": True},
+        "subtitles": {
+            "show": True,
+            "font_scale": 1.0,
+            "color": "#FFFFFF",
+            "background": True,
+            "x": 0.5,
+            "y": 0.68,
+        },
         "danmaku": {"mode": danmaku_mode},
     }
 
@@ -115,8 +124,38 @@ def _merge_known(raw, base: dict) -> dict:
     diarization = str(raw.get("diarization_mode", result["diarization_mode"])).strip().lower()
     if diarization in DIARIZATION_MODES:
         result["diarization_mode"] = diarization
-    if isinstance(raw.get("subtitles"), dict) and "show" in raw["subtitles"]:
-        result["subtitles"]["show"] = _as_bool(raw["subtitles"]["show"], True)
+    raw_subtitles = raw.get("subtitles") if isinstance(raw.get("subtitles"), dict) else None
+    if raw_subtitles is not None:
+        sub = result["subtitles"]
+        if "show" in raw_subtitles:
+            sub["show"] = _as_bool(raw_subtitles["show"], True)
+        if "background" in raw_subtitles:
+            sub["background"] = _as_bool(raw_subtitles["background"], True)
+        if "font_scale" in raw_subtitles:
+            try:
+                value = float(raw_subtitles["font_scale"])
+                if math.isfinite(value):
+                    sub["font_scale"] = round(max(0.6, min(1.8, value)), 2)
+            except (TypeError, ValueError):
+                pass
+        if "color" in raw_subtitles:
+            color = str(raw_subtitles["color"] or "").strip()
+            if re.match(r"^#[0-9a-fA-F]{6}$", color):
+                sub["color"] = color.upper()
+        if "x" in raw_subtitles:
+            try:
+                value = float(raw_subtitles["x"])
+                if math.isfinite(value):
+                    sub["x"] = round(max(0.08, min(0.92, value)), 4)
+            except (TypeError, ValueError):
+                pass
+        if "y" in raw_subtitles:
+            try:
+                value = float(raw_subtitles["y"])
+                if math.isfinite(value):
+                    sub["y"] = round(max(0.06, min(0.94, value)), 4)
+            except (TypeError, ValueError):
+                pass
     raw_danmaku = raw.get("danmaku") if isinstance(raw.get("danmaku"), dict) else None
     if raw_danmaku is not None and "mode" in raw_danmaku:
         mode = str(raw_danmaku.get("mode") or "").strip().lower()

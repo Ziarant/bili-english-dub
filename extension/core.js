@@ -81,6 +81,14 @@
     settingsFields: null,
     subtitleButton: null,
     showSubtitles: true,
+    subtitleStyle: {
+      font_scale: 1.0,
+      color: "#FFFFFF",
+      background: true,
+      x: 0.5,
+      y: 0.68,
+    },
+    subtitleDrag: null,
     danmakuMode: "off",
     danmakuObserver: null,
     danmakuStates: new WeakMap(),
@@ -183,6 +191,7 @@
     S.settings = settings;
     S.settingsMeta = settings.capabilities || S.settingsMeta || {};
     S.showSubtitles = !(settings.subtitles && settings.subtitles.show === false);
+    S.subtitleStyle = normalizeSubtitleStyle(settings.subtitles);
     var danmakuMode = normalizeDanmakuMode(settings.danmaku && settings.danmaku.mode);
     if (S.settingsFields) {
       var f = S.settingsFields;
@@ -199,6 +208,7 @@
       f.diarSelect.value = settings.diarization_mode || "off";
       f.danmakuSelect.value = danmakuMode;
       f.subtitleCheck.checked = S.showSubtitles;
+      updateSubtitleStyleControls();
       var caps = S.settingsMeta || {};
       var demucsOption = f.bgSelect.querySelector('option[value="demucs"]');
       var diarOption = f.diarSelect.querySelector('option[value="auto"]');
@@ -225,6 +235,9 @@
     if (!S.showSubtitles) hideSubtitle();
     if (S.subtitleButton) {
       S.subtitleButton.textContent = S.showSubtitles ? "隐藏英文字幕" : "显示英文字幕";
+    }
+    if (S.video && S.subtitle && S.subtitle.style.display === "block") {
+      positionSubtitle(S.video.getBoundingClientRect());
     }
     setDanmakuMode(danmakuMode);
   }
@@ -284,6 +297,78 @@
   function toggleEnglishSubtitles() {
     applySubtitleVisibility(!S.showSubtitles);
     persistSubtitleSetting(S.showSubtitles);
+  }
+
+  function normalizeSubtitleStyle(raw) {
+    var source = raw || {};
+    var result = {
+      font_scale: 1.0,
+      color: "#FFFFFF",
+      background: true,
+      x: 0.5,
+      y: 0.68,
+    };
+    var scale = Number(source.font_scale);
+    if (isFinite(scale)) result.font_scale = clamp(scale, 0.6, 1.8);
+    if (typeof source.color === "string" && /^#[0-9a-fA-F]{6}$/.test(source.color)) {
+      result.color = source.color.toUpperCase();
+    }
+    if (typeof source.background === "boolean") result.background = source.background;
+    if (source.x !== undefined && source.x !== null) {
+      var x = Number(source.x);
+      if (isFinite(x)) result.x = clamp(x, 0.08, 0.92);
+    }
+    if (source.y !== undefined && source.y !== null) {
+      var y = Number(source.y);
+      if (isFinite(y)) result.y = clamp(y, 0.06, 0.94);
+    }
+    return result;
+  }
+
+  function updateSubtitleStyleControls() {
+    var f = S.settingsFields;
+    if (!f) return;
+    var style = S.subtitleStyle || normalizeSubtitleStyle(null);
+    if (f.subtitleSize) f.subtitleSize.value = String(Math.round(style.font_scale * 100));
+    if (f.subtitleSizeValue) {
+      f.subtitleSizeValue.textContent = Math.round(style.font_scale * 100) + "%";
+    }
+    if (f.subtitleColor) f.subtitleColor.value = style.color;
+    if (f.subtitleBackground) f.subtitleBackground.checked = !!style.background;
+    if (f.subtitlePosition) {
+      f.subtitlePosition.textContent =
+        "水平 " + Math.round(style.x * 100) + "% · 垂直 " + Math.round(style.y * 100) + "%";
+    }
+  }
+
+  function persistSubtitleStyle(patch) {
+    S.subtitleStyle = normalizeSubtitleStyle(Object.assign({}, S.subtitleStyle, patch || {}));
+    updateSubtitleStyleControls();
+    if (S.video && S.subtitle && S.subtitle.style.display === "block") {
+      positionSubtitle(S.video.getBoundingClientRect());
+    }
+    var adapter = getAdapter();
+    if (!adapter || typeof adapter.saveSettings !== "function") return Promise.resolve(null);
+    var fields = {
+      font_scale: S.subtitleStyle.font_scale,
+      color: S.subtitleStyle.color,
+      background: S.subtitleStyle.background,
+      x: S.subtitleStyle.x,
+      y: S.subtitleStyle.y,
+    };
+    return adapter.saveSettings({ subtitles: fields }).then(function (saved) {
+      if (saved && saved.subtitles && S.settings) {
+        S.settings.subtitles = Object.assign({}, S.settings.subtitles || {}, saved.subtitles);
+      }
+      if (S.settingsFields) S.settingsFields.status.textContent = "字幕样式已保存";
+      return saved;
+    }).catch(function (err) {
+      if (S.settingsFields) {
+        S.settingsFields.status.textContent =
+          "样式已应用，但保存失败：" + (((err && err.message) || err) + "").slice(0, 110);
+      }
+      return null;
+    });
   }
 
   var DANMAKU_SELECTOR = ".bili-danmaku-x-dm";
@@ -617,7 +702,9 @@
       background_mode: f.bgSelect.value,
       diarization_mode: f.diarSelect.value,
       danmaku: { mode: f.danmakuSelect.value },
-      subtitles: { show: !!f.subtitleCheck.checked },
+      subtitles: Object.assign({}, S.subtitleStyle, {
+        show: !!f.subtitleCheck.checked,
+      }),
     };
     var apiKey = f.asrApiKey.value.trim();
     if (apiKey) payload.asr.api_key = apiKey;
@@ -979,6 +1066,60 @@
     subtitleSettingLabel.appendChild(el("span", "", "显示英语字幕"));
     settingsBody.appendChild(subtitleSettingLabel);
 
+    settingsBody.appendChild(el("div", "bed-settings-subhead", "字幕样式"));
+    var subtitleSizeRow = el("label", "bed-setting-stack");
+    var subtitleSizeHead = el("div", "bed-setting-inline");
+    subtitleSizeHead.appendChild(el("span", "bed-setting-label", "字幕大小"));
+    var subtitleSizeValue = el("span", "bed-setting-value", "100%");
+    subtitleSizeHead.appendChild(subtitleSizeValue);
+    subtitleSizeRow.appendChild(subtitleSizeHead);
+    var subtitleSize = document.createElement("input");
+    subtitleSize.type = "range";
+    subtitleSize.min = "60";
+    subtitleSize.max = "180";
+    subtitleSize.step = "5";
+    subtitleSize.value = "100";
+    subtitleSize.className = "bed-range";
+    subtitleSize.setAttribute("aria-label", "英文字幕大小");
+    subtitleSizeRow.appendChild(subtitleSize);
+    settingsBody.appendChild(subtitleSizeRow);
+
+    var subtitleColorRow = el("label", "bed-setting-row");
+    subtitleColorRow.appendChild(el("span", "bed-setting-label", "字幕颜色"));
+    var subtitleColor = document.createElement("input");
+    subtitleColor.type = "color";
+    subtitleColor.value = "#ffffff";
+    subtitleColor.className = "bed-color";
+    subtitleColor.setAttribute("aria-label", "英文字幕颜色");
+    subtitleColorRow.appendChild(subtitleColor);
+    settingsBody.appendChild(subtitleColorRow);
+
+    var subtitleBackgroundLabel = el("label", "bed-check-row");
+    var subtitleBackground = document.createElement("input");
+    subtitleBackground.type = "checkbox";
+    subtitleBackground.checked = true;
+    subtitleBackgroundLabel.appendChild(subtitleBackground);
+    subtitleBackgroundLabel.appendChild(el("span", "", "显示半透明深色字幕底"));
+    settingsBody.appendChild(subtitleBackgroundLabel);
+
+    var subtitlePositionRow = el("div", "bed-setting-row");
+    subtitlePositionRow.appendChild(el("span", "bed-setting-label", "字幕位置"));
+    var subtitlePosition = el("span", "bed-setting-value", "水平 50% · 垂直 68%");
+    subtitlePositionRow.appendChild(subtitlePosition);
+    settingsBody.appendChild(subtitlePositionRow);
+    settingsBody.appendChild(
+      el(
+        "div",
+        "bed-settings-hint",
+        "可直接在视频画面上拖动英文字幕调整位置；字号、颜色、底色和位置会自动保存。"
+      )
+    );
+    var subtitleStyleActions = el("div", "bed-settings-actions");
+    var resetSubtitleStyleButton = el("button", "bed-secondary bed-reset-style", "恢复默认样式");
+    resetSubtitleStyleButton.type = "button";
+    subtitleStyleActions.appendChild(resetSubtitleStyleButton);
+    settingsBody.appendChild(subtitleStyleActions);
+
     var featureHint = el("div", "bed-settings-hint", "");
     settingsBody.appendChild(featureHint);
     var settingsActions = el("div", "bed-settings-actions");
@@ -1008,6 +1149,12 @@
       diarSelect: diarSelect,
       danmakuSelect: danmakuSelect,
       subtitleCheck: subtitleCheck,
+      subtitleSize: subtitleSize,
+      subtitleSizeValue: subtitleSizeValue,
+      subtitleColor: subtitleColor,
+      subtitleBackground: subtitleBackground,
+      subtitlePosition: subtitlePosition,
+      subtitleReset: resetSubtitleStyleButton,
       featureHint: featureHint,
       status: settingsStatus,
       saveBtn: saveSettingsButton,
@@ -1016,6 +1163,44 @@
     subtitleCheck.addEventListener("change", function () {
       applySubtitleVisibility(subtitleCheck.checked);
       persistSubtitleSetting(S.showSubtitles);
+    });
+    subtitleSize.addEventListener("input", function () {
+      S.subtitleStyle = normalizeSubtitleStyle(
+        Object.assign({}, S.subtitleStyle, { font_scale: Number(subtitleSize.value) / 100 })
+      );
+      updateSubtitleStyleControls();
+      if (S.video && S.subtitle && S.subtitle.style.display === "block") {
+        positionSubtitle(S.video.getBoundingClientRect());
+      }
+    });
+    subtitleSize.addEventListener("change", function () {
+      persistSubtitleStyle({ font_scale: Number(subtitleSize.value) / 100 });
+    });
+    subtitleColor.addEventListener("input", function () {
+      S.subtitleStyle = normalizeSubtitleStyle(
+        Object.assign({}, S.subtitleStyle, { color: subtitleColor.value })
+      );
+      updateSubtitleStyleControls();
+      if (S.video && S.subtitle && S.subtitle.style.display === "block") {
+        positionSubtitle(S.video.getBoundingClientRect());
+      }
+    });
+    subtitleColor.addEventListener("change", function () {
+      persistSubtitleStyle({ color: subtitleColor.value });
+    });
+    subtitleBackground.addEventListener("change", function () {
+      persistSubtitleStyle({ background: subtitleBackground.checked });
+    });
+    resetSubtitleStyleButton.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      persistSubtitleStyle({
+        font_scale: 1.0,
+        color: "#FFFFFF",
+        background: true,
+        x: 0.5,
+        y: 0.68,
+      });
     });
 
     var foot = el("div", "bed-foot", "正在连接本地后端…");
@@ -1030,8 +1215,19 @@
     var subtitleText = el("span", "bed-subtitle-text");
     subtitle.appendChild(subtitleText);
     subtitle.style.display = "none";
+    subtitle.title = "拖动可调整英文字幕位置";
     S.subtitle = subtitle;
     S.subtitleText = subtitleText;
+    subtitle.addEventListener("pointerdown", onSubtitlePointerDown);
+    subtitle.addEventListener("pointermove", onSubtitlePointerMove);
+    subtitle.addEventListener("pointerup", onSubtitlePointerEnd);
+    subtitle.addEventListener("pointercancel", onSubtitlePointerEnd);
+    subtitle.addEventListener("dragstart", function (event) {
+      event.preventDefault();
+    });
+    subtitle.addEventListener("click", function (event) {
+      event.stopPropagation();
+    });
 
     document.addEventListener("pointerdown", function (event) {
       if (!S.menuOpen) return;
@@ -1513,6 +1709,7 @@
   }
 
   function hideSubtitle() {
+    if (S.subtitleDrag) return;
     if (S.subtitle && S.subtitle.style.display !== "none") {
       S.subtitle.style.display = "none";
     }
@@ -1521,10 +1718,97 @@
 
   function positionSubtitle(rect) {
     if (!S.subtitle) return;
-    S.subtitle.style.left = (rect.left + rect.width * 0.08) + "px";
-    S.subtitle.style.top = (rect.top + rect.height * 0.68) + "px";
-    S.subtitle.style.width = (rect.width * 0.84) + "px";
-    S.subtitle.style.fontSize = clamp(rect.width * 0.0285, 17, 40) + "px";
+    var style = S.subtitleStyle || normalizeSubtitleStyle(null);
+    var x = clamp(Number(style.x) || 0.5, 0.08, 0.92);
+    var y = clamp(Number(style.y) || 0.68, 0.06, 0.94);
+    var width = Math.max(
+      120,
+      Math.min(rect.width * 0.84, 2 * Math.min(x, 1 - x) * rect.width - 14)
+    );
+    S.subtitle.style.left = (rect.left + rect.width * x) + "px";
+    S.subtitle.style.top = (rect.top + rect.height * y) + "px";
+    S.subtitle.style.width = width + "px";
+    S.subtitle.style.fontSize = clamp(rect.width * 0.0285 * style.font_scale, 14, 96) + "px";
+    S.subtitle.style.color = style.color || "#FFFFFF";
+    S.subtitle.dataset.background = style.background === false ? "off" : "on";
+  }
+
+  function onSubtitlePointerDown(event) {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (!S.subtitle || !S.video || S.subtitle.style.display === "none") return;
+    var rect = S.video.getBoundingClientRect();
+    if (rect.width < 120 || rect.height < 80) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (S.subtitleDrag) {
+      try {
+        S.subtitle.releasePointerCapture(S.subtitleDrag.pointerId);
+      } catch (_err) {
+        /* ignore */
+      }
+    }
+    S.subtitleDrag = {
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startX: S.subtitleStyle.x,
+      startY: S.subtitleStyle.y,
+      rect: rect,
+      moved: false,
+    };
+    S.subtitle.classList.add("dragging");
+    try {
+      S.subtitle.setPointerCapture(event.pointerId);
+    } catch (_err) {
+      /* ignore */
+    }
+  }
+
+  function onSubtitlePointerMove(event) {
+    var drag = S.subtitleDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    var x = clamp(
+      drag.startX + (event.clientX - drag.startClientX) / drag.rect.width, 0.08, 0.92
+    );
+    var y = clamp(
+      drag.startY + (event.clientY - drag.startClientY) / drag.rect.height, 0.06, 0.94
+    );
+    if (Math.abs(x - S.subtitleStyle.x) > 0.0001 || Math.abs(y - S.subtitleStyle.y) > 0.0001) {
+      drag.moved = true;
+    }
+    S.subtitleStyle = normalizeSubtitleStyle(
+      Object.assign({}, S.subtitleStyle, { x: x, y: y })
+    );
+    updateSubtitleStyleControls();
+    positionSubtitle(drag.rect);
+  }
+
+  function onSubtitlePointerEnd(event) {
+    var drag = S.subtitleDrag;
+    if (!drag || (event && event.pointerId !== drag.pointerId)) return;
+    S.subtitleDrag = null;
+    if (S.subtitle) S.subtitle.classList.remove("dragging");
+    try {
+      if (
+        S.subtitle && S.subtitle.hasPointerCapture &&
+        S.subtitle.hasPointerCapture(drag.pointerId)
+      ) {
+        S.subtitle.releasePointerCapture(drag.pointerId);
+      }
+    } catch (_err) {
+      /* ignore */
+    }
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (drag.moved) {
+      persistSubtitleStyle({ x: S.subtitleStyle.x, y: S.subtitleStyle.y });
+    } else if (S.video && S.subtitle && S.subtitle.style.display === "block") {
+      positionSubtitle(S.video.getBoundingClientRect());
+    }
   }
 
   function showCue(time) {
@@ -2204,6 +2488,8 @@
       currentTime: S.video ? S.video.currentTime : null,
       subtitleVisible: !!(S.subtitle && S.subtitle.style.display === "block"),
       showSubtitles: S.showSubtitles,
+      subtitleStyle: S.subtitleStyle,
+      subtitleDragging: !!S.subtitleDrag,
       settingsLoaded: S.settingsLoaded,
       asrProvider: S.settings && S.settings.asr ? S.settings.asr.provider : null,
       backgroundMode: S.settings ? S.settings.background_mode : null,

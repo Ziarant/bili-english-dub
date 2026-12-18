@@ -2,7 +2,7 @@
 
 把 B 站视频的语音替换成英语配音，并叠加英文字幕。支持官方 Windows 客户端注入和 Chrome 扩展。识别、翻译和音色克隆在本机完成，只下载音频轨；ASR 可切换到 OpenAI 兼容的云端端点。
 
-当前版本：0.3.1 · Windows 10/11 · RTX 3060 12GB 实测 · MIT License
+当前版本：0.3.2 · Windows 10/11 · RTX 3060 12GB 实测 · MIT License
 
 ## 功能
 
@@ -11,6 +11,7 @@
 - ASR 可选本地 faster-whisper 或 OpenAI 兼容云端端点，失败时可回退本地。
 - 批量机器翻译与 Chatterbox Turbo 零样本音色克隆；可选 Demucs 人声/伴奏分离和 polyvoice 说话人区分（实验）。
 - 弹幕翻译（实验）：可选关闭、原文后追加英文（双语）或仅显示英文；在 B 站播放器实时生效。
+- 英文字幕样式（0.3.2）：可直接拖动视频上的英文字幕调整位置；可调字号、颜色、深色底、恢复默认样式，设置自动保存。
 - 设置保存在后端 `runtime/settings.json`；英文字幕可显示或隐藏；后端启动时预加载模型并跨任务复用。
 
 不含 B 站视频、成片、截图、字幕原文和运行数据；公开的只有代码、文档和聚合指标。
@@ -34,6 +35,8 @@ RTF 是生成时间除以音频时长，越小越快。0.2.1 的启动预热与�
 0.3.0 增强功能实测（RTX 3060）：Demucs 分离 20 秒音频用 2.2 秒；25 秒样例 polyvoice 用 0.72 秒；合成双人音频识别 2 人，生成两套 9.5 秒参考，真实 Turbo 完成参考切换与合成。开启 Demucs 与 diarization 的 35 秒流式回归用 25.8 秒完成 2 块 7 句。云 ASR 用本地 mock 端点验证，未用真实云厂商账号实测。详见 [samples/features-0.3.json](samples/features-0.3.json)。
 
 0.3.1 弹幕翻译实测：9 条真实中文弹幕通过后端模块约 1.09 秒译完，二次调用命中缓存；HTTP API 翻译 3 条约 0.5 秒、缓存调用 26ms。Chromium 扩展中播放页的受测实时弹幕完整显示为「原文 | English」，切「仅英文」后为纯英文，切「关闭」后原文和 `--translateX` 动画变量都恢复；模拟 B 站复用弹幕 DOM 节点后能把新文本重新翻译。桌面客户端已确认新界面与同一弹幕 DOM 结构。详见 [samples/danmaku-0.3.1.json](samples/danmaku-0.3.1.json)。
+
+0.3.2 字幕样式实测：Chromium 扩展中 30 秒预览字幕显示后，字号从 24.85px 实时调到 37.28px（150%）、颜色改为 `#FFD400`、关闭底色即时生效；用 CDP 真实鼠标事件把字幕从中心 (50%, 68%) 拖到 (30%, 28%)，位置读数、画面中心与后端 x/y 一致；点「恢复默认样式」后回到 24.85px、白色、有底色、中心 (50%, 68%)。全新 profile 重载后，保存的 120% 字号、绿色、无底色、位置 (25%, 30%) 在字幕显示时正确应用。桌面客户端已加载 0.3.2 新界面并只读确认样式控件存在。详见 [samples/subtitle-style-0.3.2.json](samples/subtitle-style-0.3.2.json)。
 
 ## 环境
 
@@ -103,7 +106,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-bili-dub
 | 语音识别 | 本地 Whisper（默认）或云端 ASR（OpenAI 兼容）。云端需填 Base URL、模型、API Key；可勾选云端失败时回退本地。Base URL 可填 `https://服务/v1`，也可填完整的 `/audio/transcriptions` 端点。 |
 | 背景音 | 侧声道（默认，最快）；Demucs 人声/伴奏分离（需 GPU，较慢；用分离出的 vocals 识别、伴奏作背景）；关闭背景。 |
 | 说话人区分 | 关闭（默认）或自动（polyvoice，实验）。检测到多个说话人且每人语音足够长时，为每人缓存参考音色并在句间切换；语音不足的说话人使用主音色；超过 20 分钟回退单音色。 |
-| 显示英语字幕 | 控制字幕叠层。操作区的「隐藏英文字幕 / 显示英文字幕」即时切换并保存。隐藏不影响 SRT 下载。 |
+| 显示英语字幕 | 控制字幕叠层。操作区的「隐藏英文字幕 / 显示英文字幕」即时切换并保存。隐藏不影响 SRT 下载；显示时可直接拖动字幕调整位置。 |
+| 字幕样式 | 字号 60%–180%、文字颜色（#RRGGBB）、是否显示半透明深色底，以及「恢复默认样式」。可直接在视频画面上拖动英文字幕；位置和样式会自动保存，重载后恢复。 |
 | 弹幕翻译 | 关闭（默认）/ 原文后追加英文（双语，显示为「原文 \| English」）/ 替换为英文。翻译请求发往已配置的翻译服务，后端内存缓存 2000 条。只处理 B 站播放器 DOM 弹幕；画布、高级/SVG 弹幕和烧录字幕不处理。 |
 
 云端 ASR 走 `POST {base_url}/audio/transcriptions`，使用 multipart 文件、`model`、`response_format=verbose_json`，并读取返回的 `segments` 时间戳（可选词时间戳）。兼容服务可参考 OpenAI 或 Groq 的接口（本项目只用本地 mock 验证协议）。API Key 只写入本机 `runtime/settings.json`（明文），`GET /api/settings` 不会返回它，界面显示“已保存（留空保持不变）”。环境变量可作为默认值：`BILI_DUB_ASR_PROVIDER`、`BILI_DUB_ASR_BASE_URL`、`BILI_DUB_ASR_MODEL`、`BILI_DUB_ASR_API_KEY`、`BILI_DUB_BACKGROUND_MODE`、`BILI_DUB_DIARIZATION_MODE`。
@@ -197,7 +201,9 @@ $job.id
 
 `GET /health` 返回模型文件、GPU、当前任务和 `warmup` 状态（`starting` / `loading` / `ready` / `error` / `disabled`）。滚动任务的 `result.blocks[]`、`cues[]` 和 `readyUntil`（绝对视频时间）会随生成增加；块音频地址是 `/api/jobs/{id}/blocks/{index}/audio`。预览结果包含 `audioUrl`、`cues` 和一个单元素 `blocks`。任务状态包括 `queued`、`preparing`、`streaming`、`done`、`cancelled`、`error`。
 
-`GET /api/settings` 返回 `asr`（不含 `api_key`，只有 `api_key_set`）、`background_mode`、`diarization_mode`、`subtitles.show`、`danmaku.mode` 与 `capabilities`（Demucs/polyvoice 模块和权重是否可用）。`PUT /api/settings` 接受同样结构的部分更新：`asr.api_key` 只有传新值才覆盖已保存的 key，`asr.clear_api_key=true` 清除；`asr.provider=cloud` 时校验 Base URL 与模型名。设置写入 `runtime/settings.json`。结果的 `backgroundMode`、`diarization`、`speakers` 记录所选增强；开启多说话人时 `cues[].speaker` 和 `speakers[].label` 标注说话人。
+`GET /api/settings` 返回 `asr`（不含 `api_key`，只有 `api_key_set`）、`background_mode`、`diarization_mode`、`subtitles`、`danmaku.mode` 与 `capabilities`（Demucs/polyvoice 模块和权重是否可用）。`PUT /api/settings` 接受同样结构的部分更新：`asr.api_key` 只有传新值才覆盖已保存的 key，`asr.clear_api_key=true` 清除；`asr.provider=cloud` 时校验 Base URL 与模型名。设置写入 `runtime/settings.json`。结果的 `backgroundMode`、`diarization`、`speakers` 记录所选增强；开启多说话人时 `cues[].speaker` 和 `speakers[].label` 标注说话人。
+
+`subtitles` 包含 `show`、`font_scale`（0.6–1.8）、`color`（`#RRGGBB`）、`background`（布尔）、`x`（0.08–0.92）与 `y`（0.06–0.94）。`x/y` 是字幕叠层中心相对视频画面的归一化位置；越界数值会夹到范围，非法颜色、非有限数会忽略，只更新 `show` 不会重置样式。字幕宽度会随位置自动限制，避免贴边时超出播放器。
 
 `POST /api/danmaku/translate` 接受 `{"texts":["..."]}`（最多 20 条、每条最多 300 字），返回与输入等长的 `translations`、`translated`、`cached` 和 `provider`。纯英文/数字/符号原样返回；中文、日文、韩文分组调用现有翻译器，按原文去重并使用内存 LRU 缓存（2000 条）。超限或类型错误返回 400，翻译服务失败返回 502；前端会缓存已翻译文本并冷却重试。弹幕文本会发往当前翻译服务，不写入任务记录。
 
@@ -236,7 +242,7 @@ config/          术语表示例
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-35 项离线单元测试通过，不需要 GPU 或模型（新增弹幕设置持久化、分组去重与缓存、请求校验；此前的设置密钥脱敏、云 ASR mock、混音模式、说话人 turn 分配与参考拼接、TTS 多参考切换仍覆盖）。端到端结果与原始数据见 [samples/README.md](samples/README.md)、[259 秒滚动摘要](samples/stream-259-summary.json)、[回听 QA](samples/stream-259-qa.json)、[Turbo 基准](samples/turbo-benchmark.json)、[0.3.0 功能实测](samples/features-0.3.json) 和 [0.3.1 弹幕实测](samples/danmaku-0.3.1.json)。
+36 项离线单元测试通过，不需要 GPU 或模型（新增字幕样式范围夹取/持久化；此前的弹幕设置持久化、分组去重与缓存、请求校验、设置密钥脱敏、云 ASR mock、混音模式、说话人 turn 分配与参考拼接、TTS 多参考切换仍覆盖）。端到端结果与原始数据见 [samples/README.md](samples/README.md)、[259 秒滚动摘要](samples/stream-259-summary.json)、[回听 QA](samples/stream-259-qa.json)、[Turbo 基准](samples/turbo-benchmark.json)、[0.3.0 功能实测](samples/features-0.3.json)、[0.3.1 弹幕实测](samples/danmaku-0.3.1.json) 和 [0.3.2 字幕样式实测](samples/subtitle-style-0.3.2.json)。
 
 ## 已知限制
 
@@ -249,6 +255,7 @@ config/          术语表示例
 - 默认背景仍是 `(L-R)/2` 侧声道近似；选 Demucs 才做人声/伴奏神经分离，会增加耗时与显存占用。无法移除视频里烧录的字幕；隐藏英文字幕只影响叠层，SRT 仍可下载。
 - 云端 ASR 仅用本地 mock 验证了请求/解析/回退，未用真实云厂商账号验证延迟、配额、计费与不同模型名；端点必须支持 `verbose_json` 的 segments 时间戳。云端 ASR 与 Demucs 都会增加单块耗时，长视频可能需要更多缓冲等待。
 - 弹幕翻译只处理 `.bili-danmaku-x-dm` 且带直接文本的播放器 DOM 弹幕；高级/SVG 弹幕、画布渲染弹幕和烧录字幕不处理。翻译需联网，原文会先短暂显示；英文译文通常更宽，可能与相邻弹幕重叠，滚动动画会按宽度延展终点但速度略变。B 站复用 DOM 节点时已做重新检测与重译，仍属实验功能；译文质量取决于翻译服务。桌面端 0.3.1 的弹幕翻译实际联动在 Chromium 扩展验证，桌面端仅只读确认新界面和弹幕 DOM 结构。
+- 英文字幕拖动和样式只作用于英语叠层，不能移动或去除视频里烧录的中文字幕/原播放器字幕；拖动需要在一条英文字幕正在显示时操作（可暂停在字幕上再拖动）。目前不支持每句单独样式、描边颜色或自定义边框；极靠边时长译文会自动换行。桌面客户端 0.3.2 已加载新界面并只读确认控件，拖动/字号/颜色/底色的实际交互在 Chromium 扩展验证（测试时桌面客户端正被使用）。
 - Chrome 扩展在 Playwright Chromium 中验证，未上架商店。
 
 ## 隐私与版权

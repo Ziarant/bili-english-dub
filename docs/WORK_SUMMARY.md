@@ -1,4 +1,4 @@
-# 工作总结：Bili English Dub（0.1.0 → 0.3.1）
+# 工作总结：Bili English Dub（0.1.0 → 0.3.2）
 
 更新时间：2026-12-19。本文总结从原型到长视频滚动配音及增强功能的主要工作、实测数据与遗留问题。详细使用说明见仓库根目录 [README](../README.md)；选型调研见 [RESEARCH](RESEARCH.md)。
 
@@ -62,6 +62,16 @@
 - **验证边界**：官方桌面客户端重载后只读确认 0.3.1 界面含「弹幕翻译」选项且保持 off，并确认弹幕 DOM 类一致；由于测试期间客户端正在被使用/切换视频，没有在桌面端改动其播放来跑端到端翻译。弹幕端到端翻译在 Chromium 扩展（同一 bpx DOM 结构）验证。
 - **限制**：只处理带直接文本的普通 DOM 弹幕；高级/SVG/画布弹幕与烧录字幕不处理；翻译需联网、原文会短暂显示，英文较长可能与邻条重叠；译文质量取决于翻译器；弹幕文本会发往当前翻译服务（仅在启用该模式时）。
 
+### 0.3.2 新增：英文字幕可拖动与样式设置
+
+- **位置模型**：英文字幕叠层原来固定为左侧 8%、顶部 68%、宽度 84%；改为以归一化中心点 `(x,y)` 定位（默认 0.5/0.68），CSS 改为 `translate(-50%,-50%)`。位置与样式存入 `subtitles`：`font_scale` 0.6–1.8、`color` `#RRGGBB`、`background` 布尔、`x` 0.08–0.92、`y` 0.06–0.94；后端做有限数与颜色校验、范围夹取，部分更新不会丢其他字段。
+- **拖动**：只有实际文字块 `.bed-subtitle-text` 接收指针事件（外层透明容器 `pointer-events:none`，不会挡住视频点击）。字幕显示时可直接在视频画面上用鼠标/触摸拖动；`pointerdown` 记录起始归一化位置与视频 rect，`pointermove` 实时更新位置并调用 `positionSubtitle`（宽度随靠近边缘自动收窄换行，避免溢出），`pointerup` 自动保存 x/y。拖动期间即使 cue 切换也不会被 `hideSubtitle` 隐藏，结束后随 tick 恢复显隐逻辑。
+- **样式**：面板“设置”里新增“字幕样式”区：字号滑块 60%–180%（实时改 `font-size`，基于 `clamp(videoWidth*0.0285*font_scale,14,96)`）、颜色选择器、半透明深色底开关、当前水平/垂直位置读数、“恢复默认样式”按钮。滑块/颜色 `input` 实时预览，`change` 自动保存；重置恢复 100%/#FFFFFF/有底色/0.5/0.68 并保存。旧样式默认保持一致（872px 视频宽度下实测 24.852px 默认字号、深色底）。
+- **设置一致性**：`applySettingsToUi` 归一化并回填样式控件与 `S.subtitleStyle`；已有字幕显示时重新定位。`saveSettingsFromUi` 提交完整 subtitle 样式，`persistSubtitleSetting(show)` 只提交 show，后端保留其他样式。`getState` 增加 `subtitleStyle`/`subtitleDragging`。
+- **实测**：Chromium 扩展中真实 30 秒预览（5 句）暂停后显示字幕；UI 调 150% 后字体 24.852→37.278px、颜色 #FFD400（rgb(255,212,0)）、底色从半透明深色变为透明；CDP 真实鼠标拖动从 (493.5,501.9) 到 (319.1,305.5)，即归一化 (0.30,0.28)，读数、实际中心、后端 x/y 一致；恢复默认后字体/颜色/底色/中心/后端均回到默认。新 profile 重载后，后端保存的 120%/绿色/无底色/25%,30% 正确回填，并在 UI 打开显示后渲染为 29.82px、rgb(0,255,170)、透明底、中心 (275.5,315.3)。
+- **桌面端**：后端/桥重启后，已有播放器页 `location.reload()` 被缓存恢复，旧 0.3.1 core 仍在；改用带 `bed_refresh=032` 查询参数的真实导航后，只读诊断确认 0.3.2 `subtitleStyle` 与新 DOM 控件存在、控件回填 100%/#ffffff，保持用户快照（show=false、danmaku=replace）。测试期间用户端同时播视频，未在桌面端改动其播放；实际交互在 Chromium 扩展验证。共享后端设置曾被正在使用的旧桌面页覆盖，测试前后使用快照恢复，不保留测试样式。
+- **限制**：仅调整英语叠层位置/样式，不能移动或去除烧录/原播放器字幕；拖动仅在该条字幕正在显示时可用（建议暂停再拖）；不支持每句独立样式、描边颜色、自定义边框或主题预设；颜色仅接受 #RRGGBB。
+
 ## 3. 实测数据
 
 | 测试 | 配置 | 结果 |
@@ -84,7 +94,9 @@
 | 桌面客户端 0.3.1 | 重载 player 页后只读探测 | 设置面板含「弹幕翻译」（off/bilingual/replace）；保留 off；确认同一 `.bili-danmaku-x-dm` 弹幕结构 |
 | 扩展端端到端 | Playwright Chromium + 未打包 MV3，后端隔离 8770 | 首块约 13 秒（引擎已热）自动开播；跨块音轨切换；跳到 80.2 秒未生成区自动暂停缓冲，后台 `readyUntil` 达 86.9 秒后自动恢复；取消后后台 `cancelled`、UI 回到可重试 |
 | 官方桌面端接入 | 强刷后加载 0.2.0 core，BV1D7CRzhEwh 的 45 秒滚动任务 | 2 块 / 7 句，0 失败；桌面端按 8766 块 URL 加载音轨（readyState=4、29.57 秒）并同步字幕/状态；测试时视频原本暂停，故未在该客户端验证自动续播；自动缓冲/续播已由扩展端覆盖 |
-| 单元测试 | 离线 | 35/35 通过（新增弹幕设置持久化/非法值忽略、分组去重与缓存、请求校验；此前 32 项继续通过） |
+| 0.3.2 字幕样式交互 | Chromium 扩展 + CDP 真实鼠标事件 | 字号 24.85→37.28px（150%）；颜色 #FFD400；关闭底色透明；拖动 (50%,68%)→(30%,28%) 中心/后端一致；恢复默认全部复位；新 profile 重载后 120%/绿色/无底色/25%,30% 在字幕显示时正确渲染 |
+| 桌面客户端 0.3.2 | 带查询参数真实导航 + 只读诊断 | core 0.3.2 已加载、`.bed-range`/`.bed-color` 存在、样式值 100%/#ffffff；保持用户设置 show=false、danmaku=replace；未打断正在播放的视频 |
+| 单元测试 | 离线 | 36/36 通过（新增字幕样式范围夹取/持久化；此前的弹幕、设置、ASR、分离、说话人、TTS 测试继续通过） |
 
 口径提醒：音色相似度是 Chatterbox VoiceEncoder 余弦值，不是人工听感/MOS；“回听 WER”由 faster-whisper 对合成英语音轨再转写后与字幕比较，属于模型链自检，不是人工校对。
 
@@ -107,6 +119,7 @@
 - **平台与依赖**：Windows 主路径；客户端版本依赖 1.10.0.2235；B 站接口/免密钥翻译端点可能变化；其他 GPU/CPU 性能未系统评估。
 - **背景音**：默认 `(L-R)/2` 侧声道是轻量近似；0.3.0 可选 Demucs 神经分离，但耗时/显存更高，尚未对其他音乐类型做听感评测。
 - **弹幕翻译**：0.3.1 实验功能；只处理 DOM 弹幕的直接文本，SVG/高级/画布弹幕和烧录字幕不处理；原文会短暂显示，长译文可能重叠；B 站节点复用已处理但未在桌面端做实时翻译端到端验证；弹幕文本会发送到翻译服务。
+- **字幕样式**：0.3.2 可拖动英文字幕并调字号/颜色/底色，但只在英语字幕显示时可拖，不支持每句单独样式/描边颜色/自定义边框；拖动/样式交互在 Chromium 扩展验证，桌面客户端只读确认新控件。旧注入页面可能需要真实刷新/重开视频才能加载新 core。
 - **原生字幕**：烧录在视频里的中文字幕无法被音轨替换去除；英语字幕是额外叠层。
 
 ## 6. 相关文件
@@ -114,5 +127,5 @@
 - [README](../README.md)：精简版安装、使用、API、配置与限制。
 - [Agent skill](../skills/bili-english-dub/SKILL.md)：给 agent 使用的操作/修改指南。
 - [架构参考](../skills/bili-english-dub/references/architecture.md) 与 [运维参考](../skills/bili-english-dub/references/operations.md)。
-- [实测摘要](../samples/stream-259-summary.json)、[回听 QA](../samples/stream-259-qa.json)、[Turbo 基准](../samples/turbo-benchmark.json)、[755 秒视频前 120 秒效率数据](../samples/efficiency-bv1r119.json)、[0.3.0 功能实测](../samples/features-0.3.json)、[0.3.1 弹幕实测](../samples/danmaku-0.3.1.json)。
+- [实测摘要](../samples/stream-259-summary.json)、[回听 QA](../samples/stream-259-qa.json)、[Turbo 基准](../samples/turbo-benchmark.json)、[755 秒视频前 120 秒效率数据](../samples/efficiency-bv1r119.json)、[0.3.0 功能实测](../samples/features-0.3.json)、[0.3.1 弹幕实测](../samples/danmaku-0.3.1.json)、[0.3.2 字幕样式实测](../samples/subtitle-style-0.3.2.json)。
 - 源码：`backend/settings.py`、`backend/asr.py`、`backend/separate.py`、`backend/diarize.py`、`backend/danmaku.py`、`backend/streaming.py`、`backend/pipeline.py`、`backend/tts.py`、`extension/core.js`、`desktop/adapter.js`、`extension/content.js`、`extension/background.js`、`scripts/download_models.py`。
