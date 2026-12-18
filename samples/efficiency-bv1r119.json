@@ -1,0 +1,99 @@
+{
+  "project": "Bili English Dub",
+  "version": "0.2.1",
+  "testedAt": "2026-12-18",
+  "video": {
+    "bvid": "BV1R119zgEAs",
+    "url": "https://www.bilibili.com/video/BV1R119zgEAs",
+    "durationSeconds": 757.0
+  },
+  "scope": {
+    "start": 0.0,
+    "duration": 120.0,
+    "mode": "stream=true"
+  },
+  "environment": "Windows, NVIDIA GeForce RTX 3060 12GB, CUDA",
+  "cold_start_before_0_2_1": {
+    "note": "Same video, 0.2.0 backend without prewarm; first block was completed after 201.0s (block 0: 21.8s of audio). The following block took 18.0s for 29.6s of audio (block RTF 0.61)."
+  },
+  "after_0_2_1_prewarm": {
+    "note": "Backend prewarmed Whisper and Chatterbox Turbo in the background before job submission (`/health.warmup=ready`).",
+    "jobId": "j-bfc24e8c",
+    "elapsedSeconds": 88.5,
+    "rtf": 0.738,
+    "blocks": 4,
+    "cues": 20,
+    "failedSegments": 0,
+    "avgVoiceSimilarity": 0.9192,
+    "timeStretchedSegments": 6,
+    "truncatedSegments": 6,
+    "firstBlockGenerationSeconds": 16.5,
+    "firstBlockSecondsAfterSubmit": 18.6,
+    "blockTimings": [
+      {
+        "index": 0,
+        "audioSeconds": 21.775,
+        "generationSeconds": 16.5,
+        "blockRtf": 0.76,
+        "finishedAt": "23:47:18",
+        "secondsAfterSubmit": 18.6
+      },
+      {
+        "index": 1,
+        "audioSeconds": 29.625,
+        "generationSeconds": 21.8,
+        "blockRtf": 0.74,
+        "finishedAt": "23:47:39",
+        "secondsAfterSubmit": 39.6
+      },
+      {
+        "index": 2,
+        "audioSeconds": 30.425,
+        "generationSeconds": 21.8,
+        "blockRtf": 0.72,
+        "finishedAt": "23:48:01",
+        "secondsAfterSubmit": 61.6
+      },
+      {
+        "index": 3,
+        "audioSeconds": 38.175,
+        "generationSeconds": 26.3,
+        "blockRtf": 0.69,
+        "finishedAt": "23:48:27",
+        "secondsAfterSubmit": 87.6
+      }
+    ],
+    "blockTimeline": [
+      {
+        "index": 0,
+        "start": 0.0,
+        "end": 21.775,
+        "segments": 3
+      },
+      {
+        "index": 1,
+        "start": 21.775,
+        "end": 51.4,
+        "segments": 4
+      },
+      {
+        "index": 2,
+        "start": 51.4,
+        "end": 81.825,
+        "segments": 5
+      },
+      {
+        "index": 3,
+        "start": 81.825,
+        "end": 120.0,
+        "segments": 8
+      }
+    ],
+    "blockTimingSource": "job log timestamps for all four blocks; HTTP timeline independently confirms first block at 23:47:18 and done at 23:48:28"
+  },
+  "notes": [
+    "Measured on only the first 120 seconds of this 755-second video; the full video was not generated in this measurement.",
+    "At the measured warm block RTF (0.69-0.76), the estimated full-video generation is about 9-10 minutes versus 12.6 minutes of playback, but this extrapolation is not a full-video benchmark.",
+    "Audio, transcripts and cue text are not included in this public metrics file."
+  ]
+}

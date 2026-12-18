@@ -178,6 +178,12 @@ def check_services() -> None:
                 f"backend 8766 online: version={health.get('version')} "
                 f"activeJob={active} queue={health.get('queueDepth')}"
             )
+            warmup = health.get("warmup") or {}
+            if warmup:
+                print(
+                    f"    warmup={warmup.get('state')} "
+                    f"tts={warmup.get('ttsBackend') or '-'} error={warmup.get('error') or '-'}"
+                )
             models = health.get("models") or {}
             if not models.get("chatterbox_turbo"):
                 warn("backend reports Turbo weights missing; it may need a restart or models download.")

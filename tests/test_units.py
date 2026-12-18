@@ -104,6 +104,22 @@ class TestGlossaryProtection(unittest.TestCase):
 
 
 class TestRobustTTS(unittest.TestCase):
+    def test_shared_recognizer_is_reused(self):
+        first = transcribe.get_shared_recognizer()
+        second = transcribe.get_shared_recognizer()
+        self.assertIs(first, second)
+
+    def test_shared_tts_engine_is_reused(self):
+        original = tts._SHARED_ENGINE
+        try:
+            tts._SHARED_ENGINE = None
+            first = tts.get_shared_engine()
+            first.model = object()  # a loaded engine must be kept for the next job
+            second = tts.get_shared_engine()
+            self.assertIs(first, second)
+        finally:
+            tts._SHARED_ENGINE = original
+
     def test_split_problematic_text(self):
         parts = tts.split_tts_text("I have never studied this. I only studied engineering!")
         self.assertEqual(len(parts), 2)

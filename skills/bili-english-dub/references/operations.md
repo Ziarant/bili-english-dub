@@ -55,6 +55,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop-bili-dub.
 
 `start-bili-dub.ps1` clears `ELECTRON_RUN_AS_NODE`, starts backend 8766 + bridge, locates Bilibili in standard paths (or a running process path), and restarts it with `--remote-debugging-port=9229 --remote-allow-origins=* --no-sandbox` if needed. It does not modify `app.asar`. If the client was already running without the port and `-KeepBilibili` is passed, startup fails instead of restarting it.
 
+The backend starts loading Whisper and TTS in the background at startup (`BILI_DUB_PREWARM=1`, default). `/health.warmup.state` is `starting`, `loading`, `ready`, `error`, or `disabled`. Jobs submitted during warmup wait in the same worker queue. Check it before timing a cold first block.
+
 Logs: `runtime/logs/launcher.log`, `backend.out.log`, `backend.err.log`, `bridge.out.log`, `bridge.err.log`, `bridge-status.json`. Never publish runtime logs (titles, cookies in requests, transcripts).
 
 ### Chrome extension
@@ -110,6 +112,7 @@ Result fields: preview → `audioUrl`, `cues`, `voice`, one `blocks` entry; stre
 | `BILI_DUB_GLOSSARY_FILE` | `runtime/glossary.json` | Source fixes + placeholder-protected terms |
 | `BILI_DUB_MAX_STRETCH` | `1.5` | Max pitch-preserving atempo per cue |
 | `BILI_DUB_MAX_CLIP_SECONDS` | `7200` | Max range for a job |
+| `BILI_DUB_PREWARM` | `1` | Load ASR + TTS in the background at backend startup (`0` disables) |
 | `BILI_DUB_STREAM_FIRST_TARGET/_MIN/_MAX` | 22 / 14 / 32 s | First block target and bounds |
 | `BILI_DUB_STREAM_TARGET/_MIN/_MAX` | 30 / 18 / 45 s | Later blocks |
 | `BILI_DUB_STREAM_CONTEXT_PAD` | `1.2` | ASR context padding at block edges |
@@ -125,7 +128,7 @@ Result fields: preview → `audioUrl`, `cues`, `voice`, one `blocks` entry; stre
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-18 offline unit tests pass. Full end-to-end needs models and (for realistic speed) CUDA. Recorded results are in `samples/`; the 0.2.0 rolling test covered 90s and 259s in Playwright Chromium (auto-start, jump-beyond → buffer pause → auto-resume, cancel), plus a desktop-client rolling-state check. A user-paused video in the desktop client is not auto-played; don't interpret that as a failed stream.
+20 offline unit tests pass. Full end-to-end needs models and (for realistic speed) CUDA. Recorded results are in `samples/`; the 0.2.0 rolling test covered 90s and 259s in Playwright Chromium (auto-start, jump-beyond → buffer pause → auto-resume, cancel), plus a desktop-client rolling-state check. In 0.2.1, a prewarmed backend processed the first 120s of a 755s video in 88.5s (first block 16.5s; block RTF 0.69–0.76, see `samples/efficiency-bv1r119.json`). A user-paused video in the desktop client is not auto-played; don't interpret that as a failed stream.
 
 To test safely while a user instance is running, launch a second backend with a different `BILI_DUB_PORT`/`BILI_DUB_RUNTIME_DIR` and point a Playwright Chromium extension test at it; do not restart their Bilibili client or kill their jobs.
 

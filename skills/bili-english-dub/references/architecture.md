@@ -84,8 +84,8 @@ official Bilibili Electron client (CDP :9229)     Chrome Bilibili tab (MV3)
 - `BILI_DUB_TTS=auto`: Turbo first if `TURBO_REQUIRED` files exist; if Turbo loading raises, tries Multilingual if files exist. Forced `turbo` does not silently switch to Multilingual.
 - Reference constraints: Turbo >5.05s; Multilingual can use shorter. `VoiceCloneEngine.prepare_reference` caches `reference_embedding` via `model.ve.embeds_from_wavs` (resampled to 16k). Similarity is cosine, not human MOS.
 - Runtime patches: bypass Chinese Cangjie segmentation by replacing `ChineseCangjieConverter`; use Perth `DummyWatermarker` if `PerthImplicitWatermarker` unavailable (local prototype; output has no official watermark).
-- On RTX 3060 12GB: Turbo cold load ~15s; Turbo RTF ~0.49 in microbenchmark; warmed rolling block RTF 0.21–0.44; full 259s stream 102.4s including load. Multilingual is ~3x slower and had 0.87 vs Turbo ~0.83 similarity in the earlier 45s preview comparison. Do not generalize these numbers to other GPUs.
-- `pipeline` and `streaming` share the engine via `tts.get_shared_engine()`. `JobManager` has one worker thread; don't run two sessions concurrently in one process.
+- On RTX 3060 12GB: Turbo microbenchmark RTF ~0.49; warmed rolling block RTF 0.21–0.44 on the 259s video and 0.69–0.76 on the first 120s of BV1R119zgEAs (after 0.2.1 warmup, 16.5s first block, 88.5s total for 120s). Turbo cold load was 100s+ after a long idle period before 0.2.1, which is why startup prewarm exists. Multilingual is ~3x slower and had 0.87 vs Turbo ~0.83 similarity in the earlier 45s preview comparison. Do not generalize these numbers to other GPUs.
+- `pipeline` and `streaming` share both engines: `tts.get_shared_engine()` caches the TTS model and `transcribe.get_shared_recognizer()` caches Whisper. `JobManager` has one worker thread; before taking jobs it calls `_warmup_models()` (unless `BILI_DUB_PREWARM=0`) to load Whisper and Turbo. `/health.warmup` reports `starting|loading|ready|error|disabled`. Warmup failures are logged and do not stop the worker.
 
 ## Compatibility details worth preserving
 

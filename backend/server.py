@@ -93,6 +93,7 @@ async def health(request: Request):
         },
         "activeJobId": manager.active_job_id(),
         "queueDepth": manager.queue_depth(),
+        "warmup": manager.warmup_status(),
         "capabilities": {
             "bilibili": "public normal videos via public web API",
             "previewDefaultSeconds": config.PREVIEW_DEFAULT_SECONDS,

@@ -23,6 +23,7 @@ Thumbs.db
 # The public repository contains aggregate metrics, not video/audio/images/text.
 samples/*
 !samples/README.md
+!samples/efficiency-bv1r119.json
 !samples/stream-259-qa.json
 !samples/stream-259-summary.json
 !samples/turbo-benchmark.json

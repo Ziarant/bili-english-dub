@@ -137,7 +137,7 @@ def run_pipeline(
     progress("decoding", 19, "原声音频已就绪", meta=public_meta)
 
     step("transcribing", 23, "识别原声语音并切分字幕…")
-    recognizer = transcribe.SpeechRecognizer(log=log)
+    recognizer = transcribe.get_shared_recognizer(log=log)
 
     def asr_progress(fraction: float):
         progress(

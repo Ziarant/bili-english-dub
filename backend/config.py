@@ -48,6 +48,12 @@ STREAM_MIN = float(os.getenv("BILI_DUB_STREAM_MIN", "18"))
 STREAM_MAX = float(os.getenv("BILI_DUB_STREAM_MAX", "45"))
 STREAM_CONTEXT_PAD = float(os.getenv("BILI_DUB_STREAM_CONTEXT_PAD", "1.2"))
 STREAM_CHUNK_BITRATE = os.getenv("BILI_DUB_STREAM_CHUNK_BITRATE", "96k")
+PREWARM = os.getenv("BILI_DUB_PREWARM", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 
 
 def ensure_dirs() -> None:

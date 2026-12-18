@@ -68,7 +68,7 @@ For Chrome extension setup and API examples, see `references/operations.md`.
 | Chrome MV3 adapter | `extension/content.js`, `extension/background.js` |
 | Desktop injection / adapter | `desktop/bridge.mjs`, `desktop/adapter.js` |
 | Setup, run, export, models | `scripts/*.ps1`, `scripts/download_models.py`, `scripts/export_demo.py` |
-| Tests / metrics | `tests/test_units.py`, `samples/stream-259-summary.json` |
+| Tests / metrics | `tests/test_units.py`, `samples/stream-259-summary.json`, `samples/efficiency-bv1r119.json` |
 
 ## Invariants and guardrails
 
@@ -87,7 +87,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Currently **18 unit tests** cover cookie header safety, glossary placeholder protection, TTS text splitting, streaming block-end choice, segment clipping, and related helpers — no GPU needed.
+Currently **20 unit tests** cover cookie header safety, glossary placeholder protection, TTS text splitting, streaming block-end choice, segment clipping, shared model reuse, and related helpers — no GPU needed.
 
 For changes to streaming/playback, run a real streaming job (public video, e.g. `stream=true,start=0`) and verify in the extension or desktop page:
 

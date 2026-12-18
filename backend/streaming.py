@@ -306,7 +306,7 @@ def run_stream_session(
     meta_public["duration"] = round(clip_len, 3)
     log(f"整段音频就绪: {clip_len:.1f}s；开始按块预生成（首块目标约 {config.STREAM_FIRST_TARGET:.0f}s，之后约 {config.STREAM_TARGET:.0f}s）")
 
-    recognizer = transcribe.SpeechRecognizer(log=log)
+    recognizer = transcribe.get_shared_recognizer(log=log)
     engine: VoiceCloneEngine | None = None
     reference_ready = False
     ref_abs_start = ref_abs_end = 0.0

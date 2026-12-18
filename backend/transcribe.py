@@ -12,6 +12,8 @@ import soundfile as sf
 
 from . import config
 
+_SHARED_RECOGNIZER = None
+
 
 class TranscriptionError(RuntimeError):
     pass
@@ -198,6 +200,10 @@ class SpeechRecognizer:
         else:
             self.log("faster-whisper 使用 CPU (int8)")
 
+    def load(self) -> None:
+        """Load the model without transcribing (used for background prewarm)."""
+        self._load()
+
     def transcribe(
         self,
         wav_path: str | Path,
@@ -279,6 +285,16 @@ class SpeechRecognizer:
             "segments": grouped,
             "device": self.device,
         }
+
+
+def get_shared_recognizer(log=None) -> SpeechRecognizer:
+    """Reuse the loaded ASR model across preview jobs and rolling sessions."""
+    global _SHARED_RECOGNIZER
+    if _SHARED_RECOGNIZER is None:
+        _SHARED_RECOGNIZER = SpeechRecognizer()
+    if log is not None:
+        _SHARED_RECOGNIZER.log = log
+    return _SHARED_RECOGNIZER
 
 
 def _debug_main() -> None:

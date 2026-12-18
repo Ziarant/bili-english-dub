@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import bili, config, pipeline, streaming
+from . import bili, config, pipeline, streaming, transcribe, tts
 
 
 ACTIVE_STATUSES = {
@@ -46,6 +46,12 @@ class JobManager:
         self.jobs: dict[str, dict] = {}
         self._lock = threading.RLock()
         self._queue: queue.Queue = queue.Queue()
+        self._warmup_status: dict = {
+            "state": "starting" if config.PREWARM else "disabled",
+            "startedAt": _now(),
+            "finishedAt": None,
+            "error": None,
+        }
         self._load_existing()
         self._thread = threading.Thread(target=self._work_loop, name="dub-worker", daemon=True)
         self._thread.start()
@@ -162,6 +168,45 @@ class JobManager:
     def queue_depth(self) -> int:
         return self._queue.qsize()
 
+    def warmup_status(self) -> dict:
+        with self._lock:
+            return dict(self._warmup_status)
+
+    def _warmup_models(self) -> None:
+        """Load ASR and TTS before the first job so the first click is not slow."""
+        if not config.PREWARM:
+            return
+        with self._lock:
+            self._warmup_status.update(state="loading", startedAt=_now())
+        print("[warmup] loading ASR + TTS models", flush=True)
+        try:
+            recognizer = transcribe.get_shared_recognizer()
+            recognizer.log = lambda message: print(f"[warmup] {message}", flush=True)
+            recognizer.load()
+            engine = tts.get_shared_engine()
+            engine.log = lambda message: print(f"[warmup] {message}", flush=True)
+            engine.load()
+            with self._lock:
+                self._warmup_status.update(
+                    state="ready",
+                    finishedAt=_now(),
+                    asrDevice=recognizer.device,
+                    ttsDevice=engine.device,
+                    ttsBackend=engine.engine_name,
+                )
+            print(
+                f"[warmup] ready: ASR={recognizer.device}, "
+                f"TTS={engine.engine_name}/{engine.device}",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - warmup failure must not stop the worker
+            detail = str(exc)[:600] or exc.__class__.__name__
+            with self._lock:
+                self._warmup_status.update(
+                    state="error", finishedAt=_now(), error=detail
+                )
+            print(f"[warmup] failed: {detail}", flush=True)
+
     def active_job_id(self) -> str | None:
         with self._lock:
             for job in self.jobs.values():
@@ -191,6 +236,7 @@ class JobManager:
             self._save(job)
 
     def _work_loop(self) -> None:
+        self._warmup_models()
         while True:
             job_id, request, cookies = self._queue.get()
             workdir = config.JOBS_DIR / job_id
