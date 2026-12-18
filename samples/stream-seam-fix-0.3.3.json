@@ -1,0 +1,75 @@
+{
+  "version": "0.3.3",
+  "testedAt": "2026-12-19",
+  "bug": {
+    "kind": "cross-block sentence duplicated and truncated",
+    "reportedJob": "j-0650047e",
+    "video": "BV1BYh46WEtE",
+    "oldElapsedSeconds": 117.5,
+    "oldBlocks": 8,
+    "oldCues": 29,
+    "oldFailedSegments": 0,
+    "oldCuesWithCjk": 0,
+    "duplicatedSeamAt": 160.608,
+    "oldSeamsWithSameSentence": [160.608],
+    "cause": "The padded ASR window sees the same segment in both adjacent blocks. The old code clipped a crossing segment to each block's local time before computing its midpoint, so the clipped fragment fell inside both blocks and was dubbed twice. Ownership is now decided from the raw unclipped midpoint before clipping."
+  },
+  "diagnostics": {
+    "oldJob": {
+      "cuesWithCjk": 0,
+      "failedSegments": 0,
+      "block5Opening": {"seconds": 15.56, "originalAudioSpeech": "none (music only)"},
+      "block7": {"seconds": 28.0, "originalAudioSpeech": "English song lyrics (music), no cues is expected"},
+      "sideChannelAsr": {"block4": "no speech", "block5": "Mm-hmm only", "block6": "Thank you only", "mixedBlock5": "4 English cues only"},
+      "overallSideToMidRmsRatio": 0.367,
+      "conclusion": "No evidence that block splitting or the side-channel bed produced Chinese audio in this job. Chinese visible on screen may come from native CC/burned-in subtitles, which this tool does not remove."
+    }
+  },
+  "fix": {
+    "helpers": ["extend_block_end_for_segments", "select_block_segments"],
+    "unitTestsAdded": 2,
+    "unitTestsTotal": 38,
+    "unitTestCases": [
+      "A inside block, B crosses planned boundary 130.0: block end extends to 130.8; current block includes full A and B; next padded window excludes B via raw midpoint but keeps C.",
+      "Extension is capped at min(analysis_end, clip_len); consecutive crossing segments chain; segments ending/starting exactly at the boundary do not extend."
+    ],
+    "extensionCapSeconds": 1.2,
+    "notes": "If a sentence tail extends beyond the 1.2s context pad it may still be clipped by fallback ownership, but must never be duplicated."
+  },
+  "regression": {
+    "job": "j-9d9fcd15",
+    "status": "done",
+    "video": "BV1BYh46WEtE",
+    "startSeconds": 98.332673,
+    "stream": true,
+    "force": true,
+    "elapsedSeconds": 116.8,
+    "blocks": 8,
+    "cues": 24,
+    "failedSegments": 1,
+    "seamsChecked": 7,
+    "seamDuplicateCandidates": [],
+    "seamWordOverlapCounts": [0, 0, 0, 0, 0, 0, 0],
+    "blockBoundaries": [112.808, 137.508, 161.568, 190.908, 224.683, 261.503, 284.478],
+    "blockSpans": [
+      {"index": 0, "start": 98.333, "end": 112.808, "cues": 2},
+      {"index": 1, "start": 112.808, "end": 137.508, "cues": 3},
+      {"index": 2, "start": 137.508, "end": 161.568, "cues": 4},
+      {"index": 3, "start": 161.568, "end": 190.908, "cues": 4},
+      {"index": 4, "start": 190.908, "end": 224.683, "cues": 3},
+      {"index": 5, "start": 224.683, "end": 261.503, "cues": 3},
+      {"index": 6, "start": 261.503, "end": 284.478, "cues": 5},
+      {"index": 7, "start": 284.478, "end": 312.494, "cues": 0}
+    ],
+    "observedBoundaryExtension": "Block 1 planned end 136.333s was extended by 1.17s to 137.508s (label 02:18) during the run; later boundaries were shifted accordingly.",
+    "caveats": [
+      "One TTS cue failed and was skipped in this run (failedSegments=1); this is existing transient TTS behavior, not the seam bug.",
+      "ASR segmentation on the music-heavy block 5 differed in this run: the raw window produced a long hallucinated segment and fewer cues (24 total vs 29 in the old job). This is an existing ASR stability issue, not seam duplication; the seam fix cannot guarantee identical ASR output across runs.",
+      "Original audio was not audible in the player outside the selected range; the mixed-audio/side-channel checks found no Chinese speech. If the user still sees Chinese on screen, it is likely native CC/burned-in subtitles or stray danmaku; request a screenshot/time to confirm."
+    ]
+  },
+  "notes": [
+    "No subtitle cue text is included in this public metrics file.",
+    "Chunk boundaries are chosen near low-energy points around a target duration, not by fixed timestamps."
+  ]
+}

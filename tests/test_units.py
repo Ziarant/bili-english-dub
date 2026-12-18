@@ -177,6 +177,83 @@ class TestStreamingHelpers(unittest.TestCase):
         self.assertEqual(shifted["end"], 1.0)
         self.assertIsNone(streaming._shift_segment(seg, -5.0, 1.0))
 
+    def test_boundary_crossing_segment_extends_block_and_is_not_duplicated(self):
+        # First block: A is fully inside, B crosses the planned boundary 130.0.
+        first_raw = [
+            {"start": 20.0, "end": 25.0, "text": "A", "words": []},
+            {"start": 29.5, "end": 30.8, "text": "B", "words": []},
+        ]
+        extended = streaming.extend_block_end_for_segments(
+            first_raw,
+            analysis_start=100.0,
+            cursor=120.0,
+            block_end=130.0,
+            analysis_end=131.2,
+            clip_len=200.0,
+        )
+        self.assertAlmostEqual(extended, 130.8)
+        first = streaming.select_block_segments(
+            first_raw,
+            analysis_start=100.0,
+            cursor=120.0,
+            block_end=extended,
+            block_len=extended - 120.0,
+        )
+        self.assertEqual([seg["text"] for seg in first], ["A", "B"])
+        self.assertAlmostEqual(first[-1]["end"], 10.8)
+        # Next block's padded window also sees the tail of B, plus new speech C.
+        next_analysis_start = 129.6
+        second_raw = [
+            {"start": -0.1, "end": 1.2, "text": "B", "words": []},
+            {"start": 132.0 - next_analysis_start, "end": 134.0 - next_analysis_start, "text": "C", "words": []},
+        ]
+        second = streaming.select_block_segments(
+            second_raw,
+            analysis_start=next_analysis_start,
+            cursor=130.8,
+            block_end=140.0,
+            block_len=9.2,
+        )
+        self.assertEqual([seg["text"] for seg in second], ["C"])
+
+    def test_boundary_extension_respects_window_and_chains(self):
+        # Never extend beyond the ASR analysis window (old block_end + pad).
+        limited = streaming.extend_block_end_for_segments(
+            [{"start": 29.5, "end": 33.0, "text": "long"}],
+            analysis_start=100.0,
+            cursor=120.0,
+            block_end=130.0,
+            analysis_end=131.2,
+            clip_len=200.0,
+        )
+        self.assertAlmostEqual(limited, 131.2)
+        # Two crossing segments: extend to the first end, then again to the second.
+        chained = streaming.extend_block_end_for_segments(
+            [
+                {"start": 29.0, "end": 30.6, "text": "one"},
+                {"start": 30.5, "end": 31.1, "text": "two"},
+            ],
+            analysis_start=100.0,
+            cursor=120.0,
+            block_end=130.0,
+            analysis_end=131.2,
+            clip_len=200.0,
+        )
+        self.assertAlmostEqual(chained, 131.1)
+        # Segments ending at or starting at the boundary do not trigger extension.
+        unchanged = streaming.extend_block_end_for_segments(
+            [
+                {"start": 28.0, "end": 30.0, "text": "ends at boundary"},
+                {"start": 30.0, "end": 31.0, "text": "starts at boundary"},
+            ],
+            analysis_start=100.0,
+            cursor=120.0,
+            block_end=130.0,
+            analysis_end=131.2,
+            clip_len=200.0,
+        )
+        self.assertAlmostEqual(unchanged, 130.0)
+
 
 class TestSettings(unittest.TestCase):
     def setUp(self):

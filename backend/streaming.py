@@ -91,6 +91,72 @@ def _shift_segment(seg: dict, offset: float, block_len: float) -> dict | None:
     return {**seg, "start": start, "end": end, "words": words}
 
 
+def extend_block_end_for_segments(
+    segments: list[dict],
+    analysis_start: float,
+    cursor: float,
+    block_end: float,
+    analysis_end: float,
+    clip_len: float,
+) -> float:
+    """Extend a block boundary to the end of any ASR segment crossing it.
+
+    The ASR window already contains ``STREAM_CONTEXT_PAD`` seconds beyond the
+    planned end. Using that tail avoids cutting a sentence in half (and then
+    dubbing it twice in adjacent blocks).
+    """
+    boundary = max(float(block_end), float(cursor) + 0.1)
+    limit = max(boundary, min(float(clip_len), float(analysis_end)))
+    changed = True
+    guard = 0
+    while changed and guard < 64:
+        changed = False
+        guard += 1
+        for seg in segments:
+            try:
+                start = float(analysis_start) + float(seg["start"])
+                end = float(analysis_start) + float(seg["end"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if end <= float(cursor) + 0.01 or start >= boundary - 0.001:
+                continue
+            if end > boundary + 0.001:
+                candidate = min(end, limit)
+                if candidate > boundary + 0.001:
+                    boundary = candidate
+                    changed = True
+    return boundary
+
+
+def select_block_segments(
+    segments: list[dict],
+    analysis_start: float,
+    cursor: float,
+    block_end: float,
+    block_len: float,
+) -> list[dict]:
+    """Select and shift segments owned by this block using the raw midpoint.
+
+    Ownership is decided before clipping. A segment crossing a boundary must
+    never have its clipped midpoint fall inside both adjacent blocks.
+    """
+    offset = float(analysis_start) - float(cursor)
+    selected: list[dict] = []
+    for seg in segments:
+        try:
+            start = float(analysis_start) + float(seg["start"])
+            end = float(analysis_start) + float(seg["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        midpoint = (start + end) / 2.0
+        if midpoint < float(cursor) or midpoint >= float(block_end):
+            continue
+        shifted = _shift_segment(seg, offset, block_len)
+        if shifted:
+            selected.append(shifted)
+    return selected
+
+
 def _fmt_clock(seconds: float) -> str:
     seconds = max(0, int(round(seconds)))
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
@@ -437,15 +503,29 @@ def run_stream_session(
                 group=False,
                 config=job_asr,
             )
-            offset = analysis_start - cursor
-            raw_local: list[dict] = []
-            for seg in asr["segments"]:
-                shifted = _shift_segment(seg, offset, block_len)
-                if not shifted:
-                    continue
-                mid = (shifted["start"] + shifted["end"]) / 2.0
-                if 0.0 <= mid < block_len:
-                    raw_local.append(shifted)
+            planned_block_end = block_end
+            block_end = extend_block_end_for_segments(
+                asr.get("segments") or [],
+                analysis_start=analysis_start,
+                cursor=cursor,
+                block_end=block_end,
+                analysis_end=analysis_end,
+                clip_len=clip_len,
+            )
+            if block_end > planned_block_end + 0.001:
+                block_len = block_end - cursor
+                label = f"{_fmt_clock(clip_start + cursor)}–{_fmt_clock(clip_start + block_end)}"
+                log(
+                    f"[块 {block_index}] 句尾跨过切块点，块尾延后 "
+                    f"{block_end - planned_block_end:.2f}s 至 {_fmt_clock(clip_start + block_end)}"
+                )
+            raw_local = select_block_segments(
+                asr.get("segments") or [],
+                analysis_start=analysis_start,
+                cursor=cursor,
+                block_end=block_end,
+                block_len=block_len,
+            )
             segments = transcribe.group_transcript(raw_local, max_dur=9.5)
             result["sourceLanguage"] = asr.get("language") or result.get("sourceLanguage")
             result["asrDevice"] = asr.get("device") or result.get("asrDevice")
