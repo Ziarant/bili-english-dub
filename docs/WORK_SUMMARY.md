@@ -1,4 +1,4 @@
-# 工作总结：Bili English Dub（0.1.0 → 0.3.0）
+# 工作总结：Bili English Dub（0.1.0 → 0.3.1）
 
 更新时间：2026-12-19。本文总结从原型到长视频滚动配音及增强功能的主要工作、实测数据与遗留问题。详细使用说明见仓库根目录 [README](../README.md)；选型调研见 [RESEARCH](RESEARCH.md)。
 
@@ -52,6 +52,16 @@
 - **字幕开关**：`extension/core.js` 增加「隐藏英文字幕 / 显示英文字幕」按钮和设置项；关闭时立即隐藏叠层并保存到后端，不影响 SRT 下载。
 - **UI 验证**：Playwright Chromium 未打包扩展内验证设置读取、保存 Demucs+auto、恢复 side_channel+off、云端字段切换；30 秒预览约 21 秒完成（5 句）；字幕隐藏/显示按钮与后端 `subtitles.show` 同步。
 
+### 0.3.1 新增：弹幕翻译（关闭 / 双语 / 仅英文）
+
+- **范围判断**：检查官方桌面客户端播放器确认现代 B 站 bpx 播放器的弹幕是 DOM 渲染：容器 `.bpx-player-row-dm-wrap`，每条 `.bili-danmaku-x-dm`，直接文本节点，滚动动画使用内联 `--offset`、`--translateX`、`--duration`。不是 canvas，因此可在 DOM 后处理；烧录字幕和特殊渲染弹幕仍不能处理。
+- **后端**：新增 `backend/danmaku.py` 与 `POST /api/danmaku/translate`：规范化文本、按中文/日文/韩文分组调用现有翻译器（Edge → MyMemory/LLM 回退链）、跳过纯英文/数字/符号、去重、20 条/请求、300 字/条、内存 LRU 缓存 2000 条。设置新增 `danmaku.mode ∈ {off, bilingual, replace}`，默认 `off`，写入 `runtime/settings.json`。
+- **前端**：`extension/core.js` 新增 MutationObserver 监听 `.bili-danmaku-x-dm` 新节点、文本节点后补与 `characterData` 更新；每 12 条批量请求，原文去重缓存；双语模式显示「原文 | English」，替换模式仅显示英文。滚动弹幕按译文宽度变化同步延展 `--translateX`（终点减 delta），文本与动画变量在关闭/切模式时恢复。实测发现 B 站会复用 DOM 节点，已处理：外部文本变化时丢弃旧状态与旧译文映射、不覆盖 B 站新算的 `--translateX`；在途批次回包也按 key 校验，避免旧译文套到新弹幕。
+- **UI/适配器**：设置面板加「弹幕翻译」下拉框与“文本会发往翻译服务、仅处理 DOM 弹幕”提示；桌面适配器 `translateDanmaku`、扩展内容脚本与后台 `BED_TRANSLATE_DANMAKU` 转发；`danmaku.mode` 保存后即时生效，不需要重新生成配音。
+- **实测**：模块直接翻译 9 条真实中文弹幕约 1.09 秒，二次调用全命中缓存；HTTP API 3 条约 0.5 秒、缓存 26ms。Chromium 扩展中定位到 65 秒并暂停后，当前 4/4 弹幕全部双语（如长句宽度约 1875px、`--translateX` 从原终点延展到 -2988.59px 级别）；切替换模式 5/5 为英文，切关闭后恢复原文与原 `--translateX`。模拟复用节点（文本改为自造测试句、`--translateX` 设 -1500px）后自动重译并再延展到 -2110.22px，关闭后恢复新原文与 -1500px。
+- **验证边界**：官方桌面客户端重载后只读确认 0.3.1 界面含「弹幕翻译」选项且保持 off，并确认弹幕 DOM 类一致；由于测试期间客户端正在被使用/切换视频，没有在桌面端改动其播放来跑端到端翻译。弹幕端到端翻译在 Chromium 扩展（同一 bpx DOM 结构）验证。
+- **限制**：只处理带直接文本的普通 DOM 弹幕；高级/SVG/画布弹幕与烧录字幕不处理；翻译需联网、原文会短暂显示，英文较长可能与邻条重叠；译文质量取决于翻译器；弹幕文本会发往当前翻译服务（仅在启用该模式时）。
+
 ## 3. 实测数据
 
 | 测试 | 配置 | 结果 |
@@ -69,9 +79,12 @@
 | polyvoice 单说话人预览，25 秒 | CPU | 0.72 秒、1 个说话人、回退单音色 |
 | 合成双人 + Turbo 多参考切换 | 2 个本地单人片段拼接 | 识别 2 人；2 个 9.5 秒参考；真实 Turbo 生成 1.9 秒 / 2.38 秒；相似度 0.869 / 0.859 |
 | 扩展 UI 设置/字幕 | Playwright Chromium + MV3 | 设置读写、Demucs/auto 保存与恢复、云端字段切换、30 秒预览（21 秒/5 句）、字幕隐藏/显示并持久化 |
+| 0.3.1 弹幕翻译（后端模块） | 9 条真实中文弹幕（另含英文/日文/韩文样例） | 9 条中文译完约 1.09 秒；二次调用 9 条全缓存命中；纯英文/符号原样返回 |
+| 0.3.1 弹幕翻译（HTTP + 浏览器扩展） | 本地 8766 + Playwright Chromium | 3 条 API 约 0.5 秒/缓存 26ms；暂停后当前 4/4 弹幕双语；替换 5/5 纯英文；关闭恢复原文与 `--translateX`；模拟节点复用后新句自动重译并干净恢复新状态 |
+| 桌面客户端 0.3.1 | 重载 player 页后只读探测 | 设置面板含「弹幕翻译」（off/bilingual/replace）；保留 off；确认同一 `.bili-danmaku-x-dm` 弹幕结构 |
 | 扩展端端到端 | Playwright Chromium + 未打包 MV3，后端隔离 8770 | 首块约 13 秒（引擎已热）自动开播；跨块音轨切换；跳到 80.2 秒未生成区自动暂停缓冲，后台 `readyUntil` 达 86.9 秒后自动恢复；取消后后台 `cancelled`、UI 回到可重试 |
 | 官方桌面端接入 | 强刷后加载 0.2.0 core，BV1D7CRzhEwh 的 45 秒滚动任务 | 2 块 / 7 句，0 失败；桌面端按 8766 块 URL 加载音轨（readyState=4、29.57 秒）并同步字幕/状态；测试时视频原本暂停，故未在该客户端验证自动续播；自动缓冲/续播已由扩展端覆盖 |
-| 单元测试 | 离线 | 32/32 通过（新增设置脱敏/校验、云 ASR mock、混音模式、说话人分配与参考拼接、TTS 多参考切换） |
+| 单元测试 | 离线 | 35/35 通过（新增弹幕设置持久化/非法值忽略、分组去重与缓存、请求校验；此前 32 项继续通过） |
 
 口径提醒：音色相似度是 Chatterbox VoiceEncoder 余弦值，不是人工听感/MOS；“回听 WER”由 faster-whisper 对合成英语音轨再转写后与字幕比较，属于模型链自检，不是人工校对。
 
@@ -93,6 +106,7 @@
 - **验证范围**：完整实测 90 秒与 259 秒滚动；755 秒视频只测前 120 秒（4 块 20 句）；35 秒流式增强回归；多说话人仅合成双人音频 + 单元测试，真实 B 站多人节目未验证；30 分钟到 2 小时（上限 7200s）未压测；桌面端自动续播在官方客户端未单独验证；Chrome 扩展在 Playwright Chromium 中验证，未上架商店。
 - **平台与依赖**：Windows 主路径；客户端版本依赖 1.10.0.2235；B 站接口/免密钥翻译端点可能变化；其他 GPU/CPU 性能未系统评估。
 - **背景音**：默认 `(L-R)/2` 侧声道是轻量近似；0.3.0 可选 Demucs 神经分离，但耗时/显存更高，尚未对其他音乐类型做听感评测。
+- **弹幕翻译**：0.3.1 实验功能；只处理 DOM 弹幕的直接文本，SVG/高级/画布弹幕和烧录字幕不处理；原文会短暂显示，长译文可能重叠；B 站节点复用已处理但未在桌面端做实时翻译端到端验证；弹幕文本会发送到翻译服务。
 - **原生字幕**：烧录在视频里的中文字幕无法被音轨替换去除；英语字幕是额外叠层。
 
 ## 6. 相关文件
@@ -100,5 +114,5 @@
 - [README](../README.md)：精简版安装、使用、API、配置与限制。
 - [Agent skill](../skills/bili-english-dub/SKILL.md)：给 agent 使用的操作/修改指南。
 - [架构参考](../skills/bili-english-dub/references/architecture.md) 与 [运维参考](../skills/bili-english-dub/references/operations.md)。
-- [实测摘要](../samples/stream-259-summary.json)、[回听 QA](../samples/stream-259-qa.json)、[Turbo 基准](../samples/turbo-benchmark.json)、[755 秒视频前 120 秒效率数据](../samples/efficiency-bv1r119.json)、[0.3.0 功能实测](../samples/features-0.3.json)。
-- 源码：`backend/settings.py`、`backend/asr.py`、`backend/separate.py`、`backend/diarize.py`、`backend/streaming.py`、`backend/pipeline.py`、`backend/tts.py`、`extension/core.js`、`desktop/adapter.js`、`extension/content.js`、`extension/background.js`、`scripts/download_models.py`。
+- [实测摘要](../samples/stream-259-summary.json)、[回听 QA](../samples/stream-259-qa.json)、[Turbo 基准](../samples/turbo-benchmark.json)、[755 秒视频前 120 秒效率数据](../samples/efficiency-bv1r119.json)、[0.3.0 功能实测](../samples/features-0.3.json)、[0.3.1 弹幕实测](../samples/danmaku-0.3.1.json)。
+- 源码：`backend/settings.py`、`backend/asr.py`、`backend/separate.py`、`backend/diarize.py`、`backend/danmaku.py`、`backend/streaming.py`、`backend/pipeline.py`、`backend/tts.py`、`extension/core.js`、`desktop/adapter.js`、`extension/content.js`、`extension/background.js`、`scripts/download_models.py`。

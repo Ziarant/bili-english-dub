@@ -16,6 +16,7 @@ _LOCK = threading.RLock()
 ASR_PROVIDERS = ("local", "cloud")
 BACKGROUND_MODES = ("off", "side_channel", "demucs")
 DIARIZATION_MODES = ("off", "auto")
+DANMAKU_MODES = ("off", "bilingual", "replace")
 
 
 def _as_bool(value, default: bool = False) -> bool:
@@ -67,6 +68,9 @@ def defaults() -> dict:
     provider = env.get("BILI_DUB_ASR_PROVIDER", "local").strip().lower()
     if provider not in ASR_PROVIDERS:
         provider = "local"
+    danmaku_mode = env.get("BILI_DUB_DANMAKU_MODE", "off").strip().lower()
+    if danmaku_mode not in DANMAKU_MODES:
+        danmaku_mode = "off"
     return {
         "version": 1,
         "asr": {
@@ -80,6 +84,7 @@ def defaults() -> dict:
         "background_mode": background,
         "diarization_mode": diarization,
         "subtitles": {"show": True},
+        "danmaku": {"mode": danmaku_mode},
     }
 
 
@@ -112,6 +117,11 @@ def _merge_known(raw, base: dict) -> dict:
         result["diarization_mode"] = diarization
     if isinstance(raw.get("subtitles"), dict) and "show" in raw["subtitles"]:
         result["subtitles"]["show"] = _as_bool(raw["subtitles"]["show"], True)
+    raw_danmaku = raw.get("danmaku") if isinstance(raw.get("danmaku"), dict) else None
+    if raw_danmaku is not None and "mode" in raw_danmaku:
+        mode = str(raw_danmaku.get("mode") or "").strip().lower()
+        if mode in DANMAKU_MODES:
+            result["danmaku"]["mode"] = mode
     return result
 
 

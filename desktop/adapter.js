@@ -133,6 +133,14 @@
       }, 30000);
     },
 
+    translateDanmaku: function (texts) {
+      return fetchJson("/api/danmaku/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ texts: texts || [] }),
+      }, 30000);
+    },
+
     createJob: async function (payload) {
       var info = getPageInfo();
       var body = Object.assign({}, payload || {}, {

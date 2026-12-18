@@ -95,6 +95,13 @@
       return response.settings;
     },
 
+    translateDanmaku: async function (texts) {
+      var response = await send({ type: "BED_TRANSLATE_DANMAKU", texts: texts || [] });
+      if (!response.ok) throw new Error(response.error || "弹幕翻译失败");
+      backend = response.backend || backend;
+      return response.result;
+    },
+
     createJob: async function (payload) {
       var response = await send({ type: "BED_CREATE_JOB", payload: payload });
       if (!response.ok) throw new Error(response.error || "创建任务失败");

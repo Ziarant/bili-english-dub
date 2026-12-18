@@ -81,6 +81,17 @@
     settingsFields: null,
     subtitleButton: null,
     showSubtitles: true,
+    danmakuMode: "off",
+    danmakuObserver: null,
+    danmakuStates: new WeakMap(),
+    danmakuApplied: new Set(),
+    danmakuCache: new Map(),
+    danmakuPending: new Map(),
+    danmakuQueue: [],
+    danmakuFlushTimer: null,
+    danmakuRetryTimer: null,
+    danmakuInFlight: false,
+    danmakuFailedUntil: new Map(),
     origMuted: false,
     wasMutedByDub: false,
     gainCtx: null,
@@ -172,6 +183,7 @@
     S.settings = settings;
     S.settingsMeta = settings.capabilities || S.settingsMeta || {};
     S.showSubtitles = !(settings.subtitles && settings.subtitles.show === false);
+    var danmakuMode = normalizeDanmakuMode(settings.danmaku && settings.danmaku.mode);
     if (S.settingsFields) {
       var f = S.settingsFields;
       var asr = settings.asr || {};
@@ -185,6 +197,7 @@
       f.asrClearKey.parentNode.style.display = asr.api_key_set ? "flex" : "none";
       f.bgSelect.value = settings.background_mode || "side_channel";
       f.diarSelect.value = settings.diarization_mode || "off";
+      f.danmakuSelect.value = danmakuMode;
       f.subtitleCheck.checked = S.showSubtitles;
       var caps = S.settingsMeta || {};
       var demucsOption = f.bgSelect.querySelector('option[value="demucs"]');
@@ -213,6 +226,7 @@
     if (S.subtitleButton) {
       S.subtitleButton.textContent = S.showSubtitles ? "隐藏英文字幕" : "显示英文字幕";
     }
+    setDanmakuMode(danmakuMode);
   }
 
   function syncSettingsUi() {
@@ -272,6 +286,318 @@
     persistSubtitleSetting(S.showSubtitles);
   }
 
+  var DANMAKU_SELECTOR = ".bili-danmaku-x-dm";
+  var DANMAKU_BATCH_SIZE = 12;
+  var DANMAKU_RETRY_MS = 15000;
+  var DANMAKU_CACHE_LIMIT = 600;
+  var DANMAKU_TRANSLATABLE = /[\u3040-\u30ff\uac00-\ud7af\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+
+  function normalizeDanmakuMode(value) {
+    return value === "bilingual" || value === "replace" ? value : "off";
+  }
+
+  function danmakuKey(text) {
+    return String(text || "").replace(/\s+/g, " ").trim();
+  }
+
+  function restoreDanmakuNode(node) {
+    var state = S.danmakuStates.get(node);
+    if (!state || !state.applied) return;
+    if (state.finalText !== null && (node.textContent || "") !== state.finalText) {
+      S.danmakuStates.delete(node);
+      return;
+    }
+    if (node.firstChild && node.firstChild.nodeType === 3) {
+      node.firstChild.nodeValue = state.original;
+    } else {
+      node.textContent = state.original;
+    }
+    if (state.originalTx !== null) {
+      if (state.originalTx) node.style.setProperty("--translateX", state.originalTx);
+      else node.style.removeProperty("--translateX");
+      state.originalTx = null;
+    }
+    state.applied = false;
+    state.finalText = null;
+    state.appliedTx = null;
+  }
+
+  function resetDanmakuStateIfExternal(node) {
+    var state = S.danmakuStates.get(node);
+    if (!state) return;
+    var current = node.textContent || "";
+    var expected = state.applied ? state.finalText : state.original;
+    if (current === expected) return;
+    // Bilibili reused this DOM node for a new danmaku. Never overwrite the
+    // new text or a --translateX it already recalculated; just start fresh.
+    if (state.applied) {
+      S.danmakuApplied.delete(node);
+      if (state.originalTx !== null) {
+        var currentTx = node.style.getPropertyValue("--translateX");
+        if (state.appliedTx && currentTx === state.appliedTx) {
+          if (state.originalTx) node.style.setProperty("--translateX", state.originalTx);
+          else node.style.removeProperty("--translateX");
+        }
+      }
+    }
+    S.danmakuStates.delete(node);
+  }
+
+  function pruneDanmakuApplied() {
+    if (S.danmakuApplied.size <= 300) return;
+    S.danmakuApplied.forEach(function (node) {
+      if (!node.isConnected) S.danmakuApplied.delete(node);
+    });
+  }
+
+  function applyDanmakuTranslation(node, state, translation) {
+    if (S.danmakuMode === "off" || !node.isConnected) return;
+    var english = typeof translation === "string" ? translation.trim() : "";
+    var hasEnglish = /[A-Za-z]/.test(english);
+    var result = state.original;
+    if (S.danmakuMode === "replace") {
+      if (english && hasEnglish) result = english;
+    } else if (hasEnglish && english.toLowerCase() !== state.key.toLowerCase()) {
+      result = state.original + " | " + english;
+    }
+    if (result === state.original) return;
+    var oldWidth = node.getBoundingClientRect().width;
+    if (node.firstChild && node.firstChild.nodeType === 3) {
+      node.firstChild.nodeValue = result;
+    } else {
+      node.textContent = result;
+    }
+    if (node.classList && node.classList.contains("bili-danmaku-x-roll")) {
+      var newWidth = node.getBoundingClientRect().width;
+      if (state.originalTx === null) {
+        state.originalTx = node.style.getPropertyValue("--translateX");
+      }
+      var originalTx = parseFloat(state.originalTx);
+      var delta = newWidth - oldWidth;
+      if (isFinite(originalTx) && delta > 0.5) {
+        node.style.setProperty("--translateX", (originalTx - delta).toFixed(2) + "px");
+      }
+    }
+    state.applied = true;
+    state.finalText = result;
+    state.appliedTx = node.style.getPropertyValue("--translateX");
+    S.danmakuApplied.add(node);
+    pruneDanmakuApplied();
+  }
+
+  function flushDanmakuQueue() {
+    if (S.danmakuFlushTimer) {
+      clearTimeout(S.danmakuFlushTimer);
+      S.danmakuFlushTimer = null;
+    }
+    if (S.danmakuMode === "off" || !S.danmakuQueue.length) return;
+    if (S.danmakuInFlight) {
+      S.danmakuFlushTimer = setTimeout(flushDanmakuQueue, 80);
+      return;
+    }
+    var adapter = getAdapter();
+    if (!adapter || typeof adapter.translateDanmaku !== "function") {
+      S.danmakuQueue = [];
+      S.danmakuPending.clear();
+      return;
+    }
+    var keys = S.danmakuQueue.splice(0, DANMAKU_BATCH_SIZE);
+    if (!keys.length) return;
+    var nodesByKey = {};
+    keys.forEach(function (key) {
+      nodesByKey[key] = Array.from(S.danmakuPending.get(key) || []);
+      S.danmakuPending.delete(key);
+    });
+    S.danmakuInFlight = true;
+    Promise.resolve(adapter.translateDanmaku(keys)).then(function (response) {
+      var translations = response && response.translations;
+      if (!Array.isArray(translations) || translations.length !== keys.length) {
+        throw new Error("弹幕翻译返回格式异常");
+      }
+      keys.forEach(function (key, index) {
+        var value = typeof translations[index] === "string" ? translations[index].trim() : "";
+        S.danmakuCache.set(key, value || key);
+      });
+      while (S.danmakuCache.size > DANMAKU_CACHE_LIMIT) {
+        S.danmakuCache.delete(S.danmakuCache.keys().next().value);
+      }
+      if (S.danmakuMode !== "off") {
+        keys.forEach(function (key) {
+          var translation = S.danmakuCache.get(key);
+          (nodesByKey[key] || []).forEach(function (node) {
+            var state = S.danmakuStates.get(node);
+            if (state && state.key === key && !state.applied && node.isConnected) {
+              applyDanmakuTranslation(node, state, translation);
+            }
+          });
+        });
+      }
+    }).catch(function () {
+      var until = Date.now() + DANMAKU_RETRY_MS;
+      keys.forEach(function (key) {
+        S.danmakuFailedUntil.set(key, until);
+      });
+      if (S.danmakuMode !== "off" && !S.danmakuRetryTimer) {
+        S.danmakuRetryTimer = setTimeout(function () {
+          S.danmakuRetryTimer = null;
+          if (S.danmakuMode !== "off") scanExistingDanmaku();
+        }, DANMAKU_RETRY_MS + 50);
+      }
+    }).then(function () {
+      keys.forEach(function (key) {
+        (nodesByKey[key] || []).forEach(function (node) {
+          var state = S.danmakuStates.get(node);
+          if (state && state.key === key) state.queued = false;
+        });
+      });
+      S.danmakuInFlight = false;
+      if (S.danmakuQueue.length && S.danmakuMode !== "off" && !S.danmakuFlushTimer) {
+        S.danmakuFlushTimer = setTimeout(flushDanmakuQueue, 30);
+      }
+    });
+  }
+
+  function enqueueDanmaku(state, node) {
+    if (state.queued) return;
+    state.queued = true;
+    var nodes = S.danmakuPending.get(state.key);
+    if (!nodes) {
+      nodes = new Set();
+      S.danmakuPending.set(state.key, nodes);
+      S.danmakuQueue.push(state.key);
+    }
+    nodes.add(node);
+    if (S.danmakuQueue.length >= DANMAKU_BATCH_SIZE) {
+      clearTimeout(S.danmakuFlushTimer);
+      S.danmakuFlushTimer = null;
+      flushDanmakuQueue();
+    } else if (!S.danmakuFlushTimer) {
+      S.danmakuFlushTimer = setTimeout(flushDanmakuQueue, 120);
+    }
+  }
+
+  function processDanmakuNode(node) {
+    if (!node || node.nodeType !== 1 || !node.matches || !node.matches(DANMAKU_SELECTOR)) return;
+    if (S.danmakuMode === "off") return;
+    if (node.children.length > 0) return;
+    var state = S.danmakuStates.get(node);
+    if (!state) {
+      var original = node.textContent || "";
+      var key = danmakuKey(original);
+      if (!key || !DANMAKU_TRANSLATABLE.test(key)) return;
+      state = {
+        original: original,
+        key: key,
+        applied: false,
+        queued: false,
+        originalTx: null,
+        appliedTx: null,
+        finalText: null,
+      };
+      S.danmakuStates.set(node, state);
+    }
+    if (state.applied || state.queued) return;
+    if (S.danmakuCache.has(state.key)) {
+      applyDanmakuTranslation(node, state, S.danmakuCache.get(state.key));
+      return;
+    }
+    var failedUntil = S.danmakuFailedUntil.get(state.key) || 0;
+    if (Date.now() < failedUntil) return;
+    enqueueDanmaku(state, node);
+  }
+
+  function scanExistingDanmaku() {
+    if (S.danmakuMode === "off") return;
+    var nodes = document.querySelectorAll(DANMAKU_SELECTOR);
+    for (var i = 0; i < nodes.length; i += 1) processDanmakuNode(nodes[i]);
+  }
+
+  function handleDanmakuMutations(mutations) {
+    if (S.danmakuMode === "off") return;
+    for (var i = 0; i < mutations.length; i += 1) {
+      if (mutations[i].type === "characterData") {
+        var target = mutations[i].target;
+        var targetParent = target && target.parentElement;
+        if (targetParent && targetParent.matches && targetParent.matches(DANMAKU_SELECTOR)) {
+          resetDanmakuStateIfExternal(targetParent);
+          processDanmakuNode(targetParent);
+        }
+        continue;
+      }
+      var added = mutations[i].addedNodes;
+      for (var j = 0; j < added.length; j += 1) {
+        var node = added[j];
+        if (!node) continue;
+        if (node.nodeType === 3) {
+          var parent = node.parentElement;
+          if (parent && parent.matches && parent.matches(DANMAKU_SELECTOR)) {
+            resetDanmakuStateIfExternal(parent);
+            processDanmakuNode(parent);
+          }
+          continue;
+        }
+        if (node.nodeType !== 1) continue;
+        if (node.matches && node.matches(DANMAKU_SELECTOR)) {
+          resetDanmakuStateIfExternal(node);
+          processDanmakuNode(node);
+        } else if (node.closest && node.closest(DANMAKU_SELECTOR)) {
+          var owner = node.closest(DANMAKU_SELECTOR);
+          resetDanmakuStateIfExternal(owner);
+          processDanmakuNode(owner);
+        } else if (node.querySelectorAll) {
+          var nested = node.querySelectorAll(DANMAKU_SELECTOR);
+          for (var k = 0; k < nested.length; k += 1) processDanmakuNode(nested[k]);
+        }
+      }
+    }
+  }
+
+  function setDanmakuMode(value) {
+    var mode = normalizeDanmakuMode(value);
+    var previous = S.danmakuMode || "off";
+    if (mode === previous && (mode === "off" || S.danmakuObserver)) {
+      S.danmakuMode = mode;
+      return;
+    }
+    S.danmakuMode = mode;
+    if (S.danmakuFlushTimer) {
+      clearTimeout(S.danmakuFlushTimer);
+      S.danmakuFlushTimer = null;
+    }
+    if (S.danmakuRetryTimer) {
+      clearTimeout(S.danmakuRetryTimer);
+      S.danmakuRetryTimer = null;
+    }
+    S.danmakuQueue = [];
+    S.danmakuPending.forEach(function (nodes, key) {
+      nodes.forEach(function (node) {
+        var state = S.danmakuStates.get(node);
+        if (state && state.key === key) state.queued = false;
+      });
+    });
+    S.danmakuPending.clear();
+    S.danmakuApplied.forEach(function (node) {
+      restoreDanmakuNode(node);
+      S.danmakuApplied.delete(node);
+    });
+    if (mode === "off") {
+      if (S.danmakuObserver) {
+        S.danmakuObserver.disconnect();
+        S.danmakuObserver = null;
+      }
+      return;
+    }
+    if (!S.danmakuObserver && typeof MutationObserver !== "undefined") {
+      S.danmakuObserver = new MutationObserver(handleDanmakuMutations);
+      S.danmakuObserver.observe(document.documentElement || document.body, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+    }
+    scanExistingDanmaku();
+  }
+
   async function saveSettingsFromUi() {
     if (!S.settingsFields) return;
     var f = S.settingsFields;
@@ -290,6 +616,7 @@
       },
       background_mode: f.bgSelect.value,
       diarization_mode: f.diarSelect.value,
+      danmaku: { mode: f.danmakuSelect.value },
       subtitles: { show: !!f.subtitleCheck.checked },
     };
     var apiKey = f.asrApiKey.value.trim();
@@ -630,6 +957,20 @@
     selectOption(diarSelect, "auto", "自动区分说话人（实验）");
     settingsBody.appendChild(settingRow("说话人区分", diarSelect));
 
+    var danmakuSelect = document.createElement("select");
+    danmakuSelect.className = "bed-select bed-setting-select";
+    selectOption(danmakuSelect, "off", "关闭（默认）");
+    selectOption(danmakuSelect, "bilingual", "原文后追加英文（双语）");
+    selectOption(danmakuSelect, "replace", "替换为英文");
+    settingsBody.appendChild(settingRow("弹幕翻译", danmakuSelect));
+    settingsBody.appendChild(
+      el(
+        "div",
+        "bed-settings-hint",
+        "弹幕文本会发往翻译服务；仅处理播放器 DOM 弹幕，画布或烧录字幕不受影响。"
+      )
+    );
+
     var subtitleSettingLabel = el("label", "bed-check-row");
     var subtitleCheck = document.createElement("input");
     subtitleCheck.type = "checkbox";
@@ -665,6 +1006,7 @@
       asrClearKey: asrClearKey,
       bgSelect: bgSelect,
       diarSelect: diarSelect,
+      danmakuSelect: danmakuSelect,
       subtitleCheck: subtitleCheck,
       featureHint: featureHint,
       status: settingsStatus,
@@ -1866,6 +2208,9 @@
       asrProvider: S.settings && S.settings.asr ? S.settings.asr.provider : null,
       backgroundMode: S.settings ? S.settings.background_mode : null,
       diarizationMode: S.settings ? S.settings.diarization_mode : null,
+      danmakuMode: S.danmakuMode,
+      danmakuApplied: S.danmakuApplied.size,
+      danmakuQueue: S.danmakuQueue.length,
       settingsCapabilities: S.settingsMeta || null,
       healthOk: S.healthOk,
       identity: S.identity,

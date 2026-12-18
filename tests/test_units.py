@@ -10,7 +10,7 @@ from unittest import mock
 import numpy as np
 import soundfile as sf
 
-from backend import asr, bili, config, diarize, media, settings, streaming, transcribe, translate, tts
+from backend import asr, bili, config, danmaku, diarize, media, settings, streaming, transcribe, translate, tts
 
 
 class TestBilibiliParsing(unittest.TestCase):
@@ -191,7 +191,7 @@ class TestSettings(unittest.TestCase):
             key
             for key in list(os.environ)
             if key.startswith("BILI_DUB_ASR_")
-            or key in ("BILI_DUB_BACKGROUND_MODE", "BILI_DUB_DIARIZATION_MODE")
+            or key in ("BILI_DUB_BACKGROUND_MODE", "BILI_DUB_DIARIZATION_MODE", "BILI_DUB_DANMAKU_MODE")
         ]
         saved = {key: os.environ.pop(key) for key in keys}
         self.addCleanup(os.environ.update, saved)
@@ -204,7 +204,16 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(public["background_mode"], "side_channel")
         self.assertEqual(public["diarization_mode"], "off")
         self.assertTrue(public["subtitles"]["show"])
+        self.assertEqual(public["danmaku"]["mode"], "off")
         self.assertIn("asrProviders", public["capabilities"])
+
+    def test_danmaku_mode_persists_and_ignores_invalid(self):
+        saved = settings.update_settings({"danmaku": {"mode": "bilingual"}})
+        self.assertEqual(saved["danmaku"]["mode"], "bilingual")
+        saved = settings.update_settings({"danmaku": {"mode": "replace"}})
+        self.assertEqual(saved["danmaku"]["mode"], "replace")
+        saved = settings.update_settings({"danmaku": {"mode": "bogus"}})
+        self.assertEqual(saved["danmaku"]["mode"], "replace")
 
     def test_cloud_key_is_masked_preserved_and_cleared(self):
         saved = settings.update_settings(
@@ -255,6 +264,8 @@ class _MockAsrHandler(BaseHTTPRequestHandler):
     received: dict = {}
 
     def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length)
         if self.path != "/v1/audio/transcriptions":
             data = json.dumps({"error": {"message": "not found"}}).encode("utf-8")
             self.send_response(404)
@@ -263,8 +274,6 @@ class _MockAsrHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        length = int(self.headers.get("Content-Length", "0"))
-        body = self.rfile.read(length)
         type(self).received = {
             "path": self.path,
             "authorization": self.headers.get("Authorization"),
@@ -392,6 +401,47 @@ class TestSeparationAndDiarizationHelpers(unittest.TestCase):
         self.assertIsNotNone(first)
         self.assertGreaterEqual(first["duration"], 5.3)
         self.assertIsNone(second)
+
+
+class TestDanmakuTranslation(unittest.TestCase):
+    def setUp(self):
+        danmaku.clear_cache()
+        self.addCleanup(danmaku.clear_cache)
+
+    def test_groups_deduplicates_and_caches(self):
+        calls = []
+
+        def fake(texts, source_lang="zh", **kwargs):
+            calls.append((list(texts), source_lang, kwargs.get("provider")))
+            return ["EN:" + text for text in texts]
+
+        with mock.patch.object(danmaku.translate, "translate_texts", side_effect=fake):
+            result = danmaku.translate_danmaku(
+                ["你好", "hello", "こんにちは", "안녕", " 你好 ", "", "123 !!"]
+            )
+        self.assertEqual(
+            result["translations"],
+            ["EN:你好", "hello", "EN:こんにちは", "EN:안녕", "EN:你好", "", "123 !!"],
+        )
+        self.assertEqual(result["translated"], 3)
+        self.assertEqual(result["cached"], 0)
+        self.assertEqual(sorted(call[1] for call in calls), ["ja", "ko", "zh"])
+        self.assertTrue(all(len(call[0]) == 1 for call in calls))
+        with mock.patch.object(danmaku.translate, "translate_texts", side_effect=fake) as patched:
+            cached = danmaku.translate_danmaku(["你好", "hello"])
+        self.assertEqual(cached["translations"], ["EN:你好", "hello"])
+        self.assertEqual(cached["translated"], 0)
+        self.assertEqual(cached["cached"], 1)
+        patched.assert_not_called()
+
+    def test_validation(self):
+        with self.assertRaises(ValueError):
+            danmaku.translate_danmaku("not-a-list")
+        with self.assertRaises(ValueError):
+            danmaku.translate_danmaku([1])
+        with self.assertRaises(ValueError):
+            danmaku.translate_danmaku(["你好"] * 21)
+        self.assertEqual(danmaku.translate_danmaku([])["translations"], [])
 
 
 class _FakeVoiceEncoder:

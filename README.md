@@ -2,7 +2,7 @@
 
 把 B 站视频的语音替换成英语配音，并叠加英文字幕。支持官方 Windows 客户端注入和 Chrome 扩展。识别、翻译和音色克隆在本机完成，只下载音频轨；ASR 可切换到 OpenAI 兼容的云端端点。
 
-当前版本：0.3.0 · Windows 10/11 · RTX 3060 12GB 实测 · MIT License
+当前版本：0.3.1 · Windows 10/11 · RTX 3060 12GB 实测 · MIT License
 
 ## 功能
 
@@ -10,6 +10,7 @@
 - 长视频滚动生成：按约 20–45 秒切块，首块就绪即可播放，后续块边播边生成。
 - ASR 可选本地 faster-whisper 或 OpenAI 兼容云端端点，失败时可回退本地。
 - 批量机器翻译与 Chatterbox Turbo 零样本音色克隆；可选 Demucs 人声/伴奏分离和 polyvoice 说话人区分（实验）。
+- 弹幕翻译（实验）：可选关闭、原文后追加英文（双语）或仅显示英文；在 B 站播放器实时生效。
 - 设置保存在后端 `runtime/settings.json`；英文字幕可显示或隐藏；后端启动时预加载模型并跨任务复用。
 
 不含 B 站视频、成片、截图、字幕原文和运行数据；公开的只有代码、文档和聚合指标。
@@ -31,6 +32,8 @@ RTF 是生成时间除以音频时长，越小越快。0.2.1 的启动预热与�
 按 0.2.1 实测的块 RTF 0.69–0.76 估算，755 秒整片约需 9–10 分钟生成，短于 12.6 分钟播放时长。这是前 120 秒实测的外推，整条视频没有跑完整。前 120 秒的完整数据见 [samples/efficiency-bv1r119.json](samples/efficiency-bv1r119.json)。
 
 0.3.0 增强功能实测（RTX 3060）：Demucs 分离 20 秒音频用 2.2 秒；25 秒样例 polyvoice 用 0.72 秒；合成双人音频识别 2 人，生成两套 9.5 秒参考，真实 Turbo 完成参考切换与合成。开启 Demucs 与 diarization 的 35 秒流式回归用 25.8 秒完成 2 块 7 句。云 ASR 用本地 mock 端点验证，未用真实云厂商账号实测。详见 [samples/features-0.3.json](samples/features-0.3.json)。
+
+0.3.1 弹幕翻译实测：9 条真实中文弹幕通过后端模块约 1.09 秒译完，二次调用命中缓存；HTTP API 翻译 3 条约 0.5 秒、缓存调用 26ms。Chromium 扩展中播放页的受测实时弹幕完整显示为「原文 | English」，切「仅英文」后为纯英文，切「关闭」后原文和 `--translateX` 动画变量都恢复；模拟 B 站复用弹幕 DOM 节点后能把新文本重新翻译。桌面客户端已确认新界面与同一弹幕 DOM 结构。详见 [samples/danmaku-0.3.1.json](samples/danmaku-0.3.1.json)。
 
 ## 环境
 
@@ -101,8 +104,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-bili-dub
 | 背景音 | 侧声道（默认，最快）；Demucs 人声/伴奏分离（需 GPU，较慢；用分离出的 vocals 识别、伴奏作背景）；关闭背景。 |
 | 说话人区分 | 关闭（默认）或自动（polyvoice，实验）。检测到多个说话人且每人语音足够长时，为每人缓存参考音色并在句间切换；语音不足的说话人使用主音色；超过 20 分钟回退单音色。 |
 | 显示英语字幕 | 控制字幕叠层。操作区的「隐藏英文字幕 / 显示英文字幕」即时切换并保存。隐藏不影响 SRT 下载。 |
+| 弹幕翻译 | 关闭（默认）/ 原文后追加英文（双语，显示为「原文 \| English」）/ 替换为英文。翻译请求发往已配置的翻译服务，后端内存缓存 2000 条。只处理 B 站播放器 DOM 弹幕；画布、高级/SVG 弹幕和烧录字幕不处理。 |
 
 云端 ASR 走 `POST {base_url}/audio/transcriptions`，使用 multipart 文件、`model`、`response_format=verbose_json`，并读取返回的 `segments` 时间戳（可选词时间戳）。兼容服务可参考 OpenAI 或 Groq 的接口（本项目只用本地 mock 验证协议）。API Key 只写入本机 `runtime/settings.json`（明文），`GET /api/settings` 不会返回它，界面显示“已保存（留空保持不变）”。环境变量可作为默认值：`BILI_DUB_ASR_PROVIDER`、`BILI_DUB_ASR_BASE_URL`、`BILI_DUB_ASR_MODEL`、`BILI_DUB_ASR_API_KEY`、`BILI_DUB_BACKGROUND_MODE`、`BILI_DUB_DIARIZATION_MODE`。
+
+弹幕翻译在每次页面加载设置或点击「保存设置」后即时生效，不需要重新生成配音。设置面板会提示弹幕文本会被发送到翻译服务；只翻译含中文/日文/韩文的纯文本弹幕，英文、数字和纯符号保持原样。B 站会复用弹幕 DOM 节点，前端会监听文本变化并重新翻译新弹幕。
 
 ### Chrome 扩展
 
@@ -141,6 +147,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop-bili-dub.
 | `BILI_DUB_SETTINGS_FILE` | `runtime/settings.json` | 界面设置保存位置 |
 | `BILI_DUB_ASR_PROVIDER`、`BILI_DUB_ASR_BASE_URL`、`BILI_DUB_ASR_MODEL`、`BILI_DUB_ASR_API_KEY` | `local`、空、`whisper-1`、空 | 云端 ASR 默认值（设置文件中保存的值优先） |
 | `BILI_DUB_BACKGROUND_MODE`、`BILI_DUB_DIARIZATION_MODE` | `side_channel`、`off` | 背景与说话人选项的默认值 |
+| `BILI_DUB_DANMAKU_MODE` | `off` | 弹幕翻译默认值：`off` / `bilingual` / `replace` |
 | `BILI_DUB_FFMPEG` | 自动查找 | ffmpeg 可执行文件路径 |
 | `BILI_DUB_MAX_STRETCH` | `1.5` | 单句最大保音高加速倍数 |
 | `BILI_DUB_MAX_CLIP_SECONDS` | `7200` | 单任务最大范围（秒） |
@@ -168,6 +175,7 @@ $env:BILI_DUB_LLM_MODEL = '<model>'
 GET  /health
 GET  /api/settings
 PUT  /api/settings
+POST /api/danmaku/translate          # {"texts":["..."]} → {"translations":[...], "translated":..., "cached":...}
 POST /api/jobs
 GET  /api/jobs/{id}
 POST /api/jobs/{id}/cancel
@@ -189,7 +197,9 @@ $job.id
 
 `GET /health` 返回模型文件、GPU、当前任务和 `warmup` 状态（`starting` / `loading` / `ready` / `error` / `disabled`）。滚动任务的 `result.blocks[]`、`cues[]` 和 `readyUntil`（绝对视频时间）会随生成增加；块音频地址是 `/api/jobs/{id}/blocks/{index}/audio`。预览结果包含 `audioUrl`、`cues` 和一个单元素 `blocks`。任务状态包括 `queued`、`preparing`、`streaming`、`done`、`cancelled`、`error`。
 
-`GET /api/settings` 返回 `asr`（不含 `api_key`，只有 `api_key_set`）、`background_mode`、`diarization_mode`、`subtitles.show` 与 `capabilities`（Demucs/polyvoice 模块和权重是否可用）。`PUT /api/settings` 接受同样结构的部分更新：`asr.api_key` 只有传新值才覆盖已保存的 key，`asr.clear_api_key=true` 清除；`asr.provider=cloud` 时校验 Base URL 与模型名。设置写入 `runtime/settings.json`。结果的 `backgroundMode`、`diarization`、`speakers` 记录所选增强；开启多说话人时 `cues[].speaker` 和 `speakers[].label` 标注说话人。
+`GET /api/settings` 返回 `asr`（不含 `api_key`，只有 `api_key_set`）、`background_mode`、`diarization_mode`、`subtitles.show`、`danmaku.mode` 与 `capabilities`（Demucs/polyvoice 模块和权重是否可用）。`PUT /api/settings` 接受同样结构的部分更新：`asr.api_key` 只有传新值才覆盖已保存的 key，`asr.clear_api_key=true` 清除；`asr.provider=cloud` 时校验 Base URL 与模型名。设置写入 `runtime/settings.json`。结果的 `backgroundMode`、`diarization`、`speakers` 记录所选增强；开启多说话人时 `cues[].speaker` 和 `speakers[].label` 标注说话人。
+
+`POST /api/danmaku/translate` 接受 `{"texts":["..."]}`（最多 20 条、每条最多 300 字），返回与输入等长的 `translations`、`translated`、`cached` 和 `provider`。纯英文/数字/符号原样返回；中文、日文、韩文分组调用现有翻译器，按原文去重并使用内存 LRU 缓存（2000 条）。超限或类型错误返回 400，翻译服务失败返回 502；前端会缓存已翻译文本并冷却重试。弹幕文本会发往当前翻译服务，不写入任务记录。
 
 ## 目录
 
@@ -205,7 +215,7 @@ tests/           离线单元测试
 config/          术语表示例
 ```
 
-主要模块：`backend/streaming.py` 负责滚动切块与发布，`backend/pipeline.py` 负责短片段，`backend/tts.py` 管引擎与多参考音色缓存，`backend/settings.py` 管设置，`backend/asr.py` 管本地/云端 ASR，`backend/separate.py` 与 `backend/diarize.py` 管可选的 Demucs/polyvoice，`extension/core.js` 管播放器、字幕、设置界面和缓冲等待。更详细的设计见 [docs/WORK_SUMMARY.md](docs/WORK_SUMMARY.md) 和 [skills/bili-english-dub/references/architecture.md](skills/bili-english-dub/references/architecture.md)。
+主要模块：`backend/streaming.py` 负责滚动切块与发布，`backend/pipeline.py` 负责短片段，`backend/tts.py` 管引擎与多参考音色缓存，`backend/settings.py` 管设置，`backend/asr.py` 管本地/云端 ASR，`backend/separate.py` 与 `backend/diarize.py` 管可选的 Demucs/polyvoice，`backend/danmaku.py` 管弹幕翻译与缓存，`extension/core.js` 管播放器、字幕、弹幕 DOM 翻译、设置界面和缓冲等待。更详细的设计见 [docs/WORK_SUMMARY.md](docs/WORK_SUMMARY.md) 和 [skills/bili-english-dub/references/architecture.md](skills/bili-english-dub/references/architecture.md)。
 
 ## Agent Skill
 
@@ -226,7 +236,7 @@ config/          术语表示例
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-32 项离线单元测试通过，不需要 GPU 或模型（新增设置密钥脱敏、云 ASR mock、混音模式、说话人 turn 分配与参考拼接、TTS 多参考切换）。端到端结果与原始数据见 [samples/README.md](samples/README.md)、[259 秒滚动摘要](samples/stream-259-summary.json)、[回听 QA](samples/stream-259-qa.json)、[Turbo 基准](samples/turbo-benchmark.json) 和 [0.3.0 功能实测](samples/features-0.3.json)。
+35 项离线单元测试通过，不需要 GPU 或模型（新增弹幕设置持久化、分组去重与缓存、请求校验；此前的设置密钥脱敏、云 ASR mock、混音模式、说话人 turn 分配与参考拼接、TTS 多参考切换仍覆盖）。端到端结果与原始数据见 [samples/README.md](samples/README.md)、[259 秒滚动摘要](samples/stream-259-summary.json)、[回听 QA](samples/stream-259-qa.json)、[Turbo 基准](samples/turbo-benchmark.json)、[0.3.0 功能实测](samples/features-0.3.json) 和 [0.3.1 弹幕实测](samples/danmaku-0.3.1.json)。
 
 ## 已知限制
 
@@ -238,6 +248,7 @@ config/          术语表示例
 - 主要适配普通 UGC 投稿的公开 `view`/`playurl`；番剧、直播、课程和付费内容未完整适配。其他 GPU 和 CPU 速度未系统评估。
 - 默认背景仍是 `(L-R)/2` 侧声道近似；选 Demucs 才做人声/伴奏神经分离，会增加耗时与显存占用。无法移除视频里烧录的字幕；隐藏英文字幕只影响叠层，SRT 仍可下载。
 - 云端 ASR 仅用本地 mock 验证了请求/解析/回退，未用真实云厂商账号验证延迟、配额、计费与不同模型名；端点必须支持 `verbose_json` 的 segments 时间戳。云端 ASR 与 Demucs 都会增加单块耗时，长视频可能需要更多缓冲等待。
+- 弹幕翻译只处理 `.bili-danmaku-x-dm` 且带直接文本的播放器 DOM 弹幕；高级/SVG 弹幕、画布渲染弹幕和烧录字幕不处理。翻译需联网，原文会先短暂显示；英文译文通常更宽，可能与相邻弹幕重叠，滚动动画会按宽度延展终点但速度略变。B 站复用 DOM 节点时已做重新检测与重译，仍属实验功能；译文质量取决于翻译服务。桌面端 0.3.1 的弹幕翻译实际联动在 Chromium 扩展验证，桌面端仅只读确认新界面和弹幕 DOM 结构。
 - Chrome 扩展在 Playwright Chromium 中验证，未上架商店。
 
 ## 隐私与版权
@@ -245,6 +256,7 @@ config/          术语表示例
 - 后端只监听 `127.0.0.1:8766`，桌面调试端口是 `127.0.0.1:9229`；不要把这两个端口暴露到外网。
 - Cookie 只用于本机后端请求 B 站音频，不保存到任务 JSON。运行记录在 `runtime/`，已被 Git 忽略。
 - 云端 ASR 的 API Key 以明文保存在本机 `runtime/settings.json`（被 Git 忽略）；`GET /api/settings` 不返回该 key。不要公开分享这个文件；可在设置里勾选“清除已保存的 API Key”。
+- 开启弹幕翻译后，页面显示的中文/日文/韩文弹幕文本会发往当前翻译服务（默认 Edge，失败时回退 MyMemory/已配置的 LLM）；纯英文/数字/符号不发送。后端只在内存缓存译文（最多 2000 条），不写入任务记录。关闭弹幕翻译后不会再发送新翻译请求。
 - 原视频、成片、音频、截图、字幕原文和回听原文不随仓库发布；`samples/` 只保留聚合指标。`.gitignore` 排除了模型、运行数据、`.env` 和这些媒体文件。
 - 模型、翻译服务和 B 站内容遵循各自条款。本项目不绕过会员、付费或版权限制。
 

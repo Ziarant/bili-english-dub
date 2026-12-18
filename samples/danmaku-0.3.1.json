@@ -1,0 +1,75 @@
+{
+  "version": "0.3.1",
+  "testedAt": "2026-12-19",
+  "feature": "Danmaku translation: off / bilingual (original | English) / replace (English)",
+  "backend": {
+    "endpoint": "POST /api/danmaku/translate",
+    "translation_provider": "existing auto provider (Edge batch first; MyMemory/LLM fallback as configured)",
+    "batch_limit": 20,
+    "text_char_limit": 300,
+    "memory_cache_entries": 2000,
+    "real_sample": {
+      "input_count": 9,
+      "chinese_lines_translated": 9,
+      "english_and_emoji_lines_left_unchanged": true,
+      "elapsed_seconds": 1.09,
+      "second_call_cached_lines": 9,
+      "second_call_elapsed_seconds": 0.0
+    },
+    "http_api": {
+      "three_chinese_lines_elapsed_seconds": 0.5,
+      "second_call_elapsed_seconds": 0.026,
+      "second_call_cache_hits": 3,
+      "invalid_batch_status": 400
+    }
+  },
+  "browser_ui_test": {
+    "browser": "Playwright Chromium with unpacked MV3 extension",
+    "page": "bilibili.com video BV1qJUTzpEwE",
+    "danmaku_dom_class": "bili-danmaku-x-dm",
+    "after_seek_and_pause_bilingual": {
+      "visible_nodes": 4,
+      "translated_nodes": 4,
+      "format": "original | English",
+      "long_line_width_px_approx": 1875,
+      "translate_x_was_extended_by_width_delta": true
+    },
+    "replace_mode": {
+      "frozen_nodes": 5,
+      "english_only_nodes": 5,
+      "backend_mode_persisted": "replace"
+    },
+    "off_mode": {
+      "restored_original_texts": true,
+      "restored_original_translate_x": true,
+      "backend_mode_persisted": "off"
+    },
+    "node_reuse_simulation": {
+      "external_text_replaced_on_translated_node": true,
+      "new_translate_x_set_by_test": "-1500px",
+      "retranslated": true,
+      "translate_x_after_translation": "-2110.22px",
+      "after_off_original_text_preserved": true,
+      "after_off_translate_x_restored_to_new_value": "-1500px"
+    },
+    "settings_ui": {
+      "options": ["off", "bilingual", "replace"],
+      "saved_via_ui": true,
+      "present_in_desktop_client_after_reload": true
+    }
+  },
+  "desktop_client": {
+    "checked": "read-only DOM probe after reloading the player page to inject 0.3.1",
+    "setting_labels_include_danmaku_translation": true,
+    "same_danmaku_dom_class_observed": true,
+    "mode_left": "off",
+    "note": "The desktop player was already changing videos during testing; live translation was therefore exercised in Chromium (same Bilibili bpx player DOM) rather than mutating the ongoing desktop playback."
+  },
+  "unit_tests": 35,
+  "notes": [
+    "Only DOM-rendered danmaku (.bili-danmaku-x-dm with direct text) are handled. Rich/SVG, advanced, canvas or burned-in subtitles are not supported.",
+    "Translation requires network access; original text is visible briefly while the request is in flight. Long English translations can be wider than the original bullet and may overlap neighboring bullets.",
+    "Danmaku text is sent to the configured translation provider. No real danmaku text or translations are included in this public metrics file.",
+    "Desktop live translation was verified only at the UI/DOM level; end-to-end translation of live DOM danmaku was verified in the Chromium extension."
+  ]
+}

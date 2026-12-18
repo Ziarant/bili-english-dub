@@ -75,7 +75,7 @@ Logs: `runtime/logs/launcher.log`, `backend.out.log`, `backend.err.log`, `bridge
 - Buttons: 停止生成 (active stream), 还原原声 / 启用英语配音, 静音英语 / 恢复英语音量, 隐藏英文字幕 / 显示英文字幕, SRT 字幕. Subtitle visibility persists via `/api/settings`; SRT stays downloadable.
 - Range selection persists in `localStorage` under `biliEnDub:range`. Legacy `full` is migrated to `stream_full`.
 
-Expand "设置" (bottom of the panel) to choose the following and click "保存设置"; changes apply to new jobs only:
+Expand "设置" (bottom of the panel) to choose the following and click "保存设置"; ASR/background/speaker changes apply to new jobs, while 弹幕翻译 applies immediately:
 
 | Setting | API field | Values / notes |
 |---|---|---|
@@ -83,6 +83,7 @@ Expand "设置" (bottom of the panel) to choose the following and click "保存�
 | 背景音 | `background_mode` | `side_channel` (default fast), `demucs` (neural vocals/accompaniment, slower/GPU), `off` |
 | 说话人区分 | `diarization_mode` | `off` (default) or `auto` (polyvoice, experimental, ≤1200s) |
 | 显示英语字幕 | `subtitles.show` | Overlay visibility only |
+| 弹幕翻译 | `danmaku.mode` | `off` (default) / `bilingual` (original + " | " + English) / `replace` (English only). Applies immediately after saving, independent of jobs; text goes to the configured translation provider; only `.bili-danmaku-x-dm` DOM bullets are supported. |
 
 The GET response omits `api_key` and reports `api_key_set`; `capabilities` reports whether Demucs/polyvoice modules and weights are present. API keys live in `runtime/settings.json` in plaintext on the local machine; never share or commit the file.
 
@@ -92,6 +93,7 @@ The GET response omits `api_key` and reports `api_key_set`; `capabilities` repor
 GET  /health
 GET  /api/settings                  # masked settings + capabilities
 PUT  /api/settings                  # partial update; api_key: "..." sets, clear_api_key: true clears
+POST /api/danmaku/translate         # {"texts":[...]} → {"translations":[...], "translated":..., "cached":...}; max 20, 300 chars each
 POST /api/jobs                      # preview: {"bvid":"BV...","start":0,"duration":45}
 POST /api/jobs                      # rolling: {"bvid":"BV...","start":0,"stream":true}
 POST /api/jobs/{id}/cancel
@@ -137,6 +139,7 @@ Result fields: preview → `audioUrl`, `cues`, `voice`, one `blocks` entry; stre
 | `BILI_DUB_SETTINGS_FILE` | `runtime/settings.json` | Settings persistence location |
 | `BILI_DUB_ASR_PROVIDER` / `BILI_DUB_ASR_BASE_URL` / `BILI_DUB_ASR_MODEL` / `BILI_DUB_ASR_API_KEY` | `local` / empty / `whisper-1` / empty | ASR defaults when not overridden by the saved settings file |
 | `BILI_DUB_BACKGROUND_MODE` / `BILI_DUB_DIARIZATION_MODE` | `side_channel` / `off` | Background and diarization defaults |
+| `BILI_DUB_DANMAKU_MODE` | `off` | Danmaku translation default: `off` / `bilingual` / `replace` |
 | `BILI_DUB_PORT` | `8766` | Backend port; launchers/extension default to 8766 — sync them if changed |
 
 `BILI_DUB_PORT` is not fully auto-propagated in the bundled scripts/extension popup; keep 8766 unless you update `scripts/start-backend.ps1`, bridge env, popup default, and desktop config.
@@ -147,7 +150,7 @@ Result fields: preview → `audioUrl`, `cues`, `voice`, one `blocks` entry; stre
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-32 offline unit tests pass. Full end-to-end needs models and (for realistic speed) CUDA. Recorded results are in `samples/`; the 0.2.0 rolling test covered 90s and 259s in Playwright Chromium (auto-start, jump-beyond → buffer pause → auto-resume, cancel), plus a desktop-client rolling-state check. In 0.2.1, a prewarmed backend processed the first 120s of a 755s video in 88.5s (first block 16.5s; block RTF 0.69–0.76, see `samples/efficiency-bv1r119.json`). 0.3.0 evidence is in `samples/features-0.3.json`: cloud ASR mock preview (3 cues, ~13s, `asrDevice=cloud`), Demucs preview (20s audio, 2.2s separation) and 35s Demucs+diarization stream (2 blocks/7 cues, 25.8s), polyvoice single-speaker fallback (0.72s) and synthetic two-speaker real Turbo reference switching (9.5s refs; TTS 1.9s/2.38s, similarity 0.869/0.859), plus extension settings/subtitle UI checks. A user-paused video in the desktop client is not auto-played; don't interpret that as a failed stream.
+35 offline unit tests pass. Full end-to-end needs models and (for realistic speed) CUDA. Recorded results are in `samples/`; the 0.2.0 rolling test covered 90s and 259s in Playwright Chromium (auto-start, jump-beyond → buffer pause → auto-resume, cancel), plus a desktop-client rolling-state check. In 0.2.1, a prewarmed backend processed the first 120s of a 755s video in 88.5s (first block 16.5s; block RTF 0.69–0.76, see `samples/efficiency-bv1r119.json`). 0.3.0 evidence is in `samples/features-0.3.json`: cloud ASR mock preview (3 cues, ~13s, `asrDevice=cloud`), Demucs preview (20s audio, 2.2s separation) and 35s Demucs+diarization stream (2 blocks/7 cues, 25.8s), polyvoice single-speaker fallback (0.72s) and synthetic two-speaker real Turbo reference switching (9.5s refs; TTS 1.9s/2.38s, similarity 0.869/0.859), plus extension settings/subtitle UI checks. 0.3.1 evidence is in `samples/danmaku-0.3.1.json`: 9 real Chinese danmaku translated via the module in ~1.09s with a cached second call; HTTP API 3 lines ~0.5s (cache call 26ms); Chromium extension displayed bilingual replies on 4/4 frozen visible bullets, 5/5 English-only after switching to replace, and restored original text plus `--translateX` when off; simulated Bilibili node reuse was re-translated and restored to the new text/new `--translateX`. The desktop client was read-only checked for the new UI and the same bullet DOM class. A user-paused video in the desktop client is not auto-played; don't interpret that as a failed stream.
 
 To test safely while a user instance is running, launch a second backend with a different `BILI_DUB_PORT`/`BILI_DUB_RUNTIME_DIR` and point a Playwright Chromium extension test at it; do not restart their Bilibili client or kill their jobs.
 
@@ -170,6 +173,8 @@ To test safely while a user instance is running, launch a second backend with a 
 | Cloud ASR fails but job continues | `fallback_to_local=true` logs "云端 ASR 不可用，回退本地 Whisper" and sets `asrDevice=local-fallback`; if `false` the job errors. Verify endpoint path `/audio/transcriptions`, model name, key, and that the provider returns `verbose_json` `segments`. Never log/paste the key. |
 | Diarization shows 1 speaker / ignores a voice | Expected fallback if the clusterer finds one speaker, clip >1200s, or a speaker has less than ~5.4s of speech for a Turbo reference. Over-segmentation can also occur; treat multi-speaker as experimental. |
 | Subtitle hidden but still present | "隐藏英文字幕" only hides the English overlay. Burned-in subtitles remain in video pixels, and the SRT endpoint is intentionally still available. Check `subtitles.show` via `/api/settings` or refresh the page to load saved settings. |
+| Danmaku not translated / old text reappears | The mode is in Settings → 弹幕翻译 (off/bilingual/replace) and saves immediately. Only `.bili-danmaku-x-dm` bullets with direct text are supported; advanced/SVG-rich, canvas and burned-in subtitles are excluded. If the backend translation provider fails, the next retry is cooldown-limited (~15s); verify `/api/danmaku/translate` and network. Bilibili reuses bullet nodes; the UI handles text changes, but if a node's structure includes child elements/images it is intentionally skipped. |
+| English danmaku overlaps neighbors or finishes too early | Translations are wider than short originals; lanes were laid out for the original width. The code extends `--translateX` by the width delta so the bullet fully exits, but overlap with the next bullet and slightly faster motion are possible. |
 
 ## Publishing hygiene
 

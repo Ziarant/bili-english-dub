@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import __version__, bili, config, settings
+from . import __version__, bili, config, danmaku, settings
 from .jobs import JobManager, public_job
 
 
@@ -117,6 +117,24 @@ async def put_settings(request: Request):
         return settings.update_settings(payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/danmaku/translate")
+async def translate_danmaku(request: Request):
+    try:
+        payload = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="弹幕翻译请求必须是 JSON") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="弹幕翻译请求必须是 JSON 对象")
+    try:
+        return danmaku.translate_danmaku(payload.get("texts"), log=print)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=502, detail="弹幕翻译失败：" + str(exc)[:220]
+        ) from exc
 
 
 @app.post("/api/jobs")

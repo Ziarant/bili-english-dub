@@ -163,6 +163,22 @@ async function handleMessage(message) {
       return { ok: false, backend, error: (err && err.message) || "保存设置失败" };
     }
   }
+  if (message.type === "BED_TRANSLATE_DANMAKU") {
+    try {
+      const result = await fetchJson(
+        backend + "/api/danmaku/translate",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ texts: message.texts || [] }),
+        },
+        30000
+      );
+      return { ok: true, backend, result };
+    } catch (err) {
+      return { ok: false, backend, error: (err && err.message) || "弹幕翻译失败" };
+    }
+  }
   return { ok: false, error: "未知消息类型" };
 }
 
