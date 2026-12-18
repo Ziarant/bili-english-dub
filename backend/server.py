@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import __version__, bili, config
+from . import __version__, bili, config, settings
 from .jobs import JobManager, public_job
 
 
@@ -100,6 +100,23 @@ async def health(request: Request):
             "maxClipSeconds": config.MAX_CLIP_SECONDS,
         },
     }
+
+
+@app.get("/api/settings")
+async def get_settings():
+    return settings.public_settings()
+
+
+@app.put("/api/settings")
+async def put_settings(request: Request):
+    try:
+        payload = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="设置请求必须是 JSON") from exc
+    try:
+        return settings.update_settings(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/jobs")

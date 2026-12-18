@@ -1,16 +1,16 @@
 # Bili English Dub
 
-把 B 站视频的语音替换成英语配音，并叠加英文字幕。支持官方 Windows 客户端注入和 Chrome 扩展。识别、翻译和音色克隆在本机完成，只下载音频轨。
+把 B 站视频的语音替换成英语配音，并叠加英文字幕。支持官方 Windows 客户端注入和 Chrome 扩展。识别、翻译和音色克隆在本机完成，只下载音频轨；ASR 可切换到 OpenAI 兼容的云端端点。
 
-当前版本：0.2.1 · Windows 10/11 · RTX 3060 12GB 实测 · MIT License
+当前版本：0.3.0 · Windows 10/11 · RTX 3060 12GB 实测 · MIT License
 
 ## 功能
 
 - 官方 Windows 客户端注入（CDP 9229）与 Chrome MV3 扩展，共用同一套 UI 和后端。
 - 长视频滚动生成：按约 20–45 秒切块，首块就绪即可播放，后续块边播边生成。
-- faster-whisper 语音识别、批量机器翻译、Chatterbox Turbo 零样本音色克隆。
-- Web Audio 关闭原声，保留英语独立音量；字幕叠加，支持 SRT 下载。
-- 后端启动时在后台预加载 Whisper 与 TTS，模型跨任务复用。
+- ASR 可选本地 faster-whisper 或 OpenAI 兼容云端端点，失败时可回退本地。
+- 批量机器翻译与 Chatterbox Turbo 零样本音色克隆；可选 Demucs 人声/伴奏分离和 polyvoice 说话人区分（实验）。
+- 设置保存在后端 `runtime/settings.json`；英文字幕可显示或隐藏；后端启动时预加载模型并跨任务复用。
 
 不含 B 站视频、成片、截图、字幕原文和运行数据；公开的只有代码、文档和聚合指标。
 
@@ -30,12 +30,14 @@ RTF 是生成时间除以音频时长，越小越快。0.2.1 的启动预热与�
 
 按 0.2.1 实测的块 RTF 0.69–0.76 估算，755 秒整片约需 9–10 分钟生成，短于 12.6 分钟播放时长。这是前 120 秒实测的外推，整条视频没有跑完整。前 120 秒的完整数据见 [samples/efficiency-bv1r119.json](samples/efficiency-bv1r119.json)。
 
+0.3.0 增强功能实测（RTX 3060）：Demucs 分离 20 秒音频用 2.2 秒；25 秒样例 polyvoice 用 0.72 秒；合成双人音频识别 2 人，生成两套 9.5 秒参考，真实 Turbo 完成参考切换与合成。开启 Demucs 与 diarization 的 35 秒流式回归用 25.8 秒完成 2 块 7 句。云 ASR 用本地 mock 端点验证，未用真实云厂商账号实测。详见 [samples/features-0.3.json](samples/features-0.3.json)。
+
 ## 环境
 
 - Windows 10/11 x64，Python 3.12。
 - NVIDIA GPU，12GB 显存（RTX 3060 实测）；可用 `BILI_DUB_DEVICE=cpu`，但速度很慢。
 - Node.js 22+（仅桌面注入桥需要）、FFmpeg、Git。
-- 磁盘约 12GB（模型约 7.7GB，另有 Python/CUDA 环境）。
+- 磁盘约 12GB（模型约 7.8GB，另有 Python/CUDA 环境）。
 - 桌面方式需要官方 Windows 哔哩哔哩客户端 1.10.0.2235，安装在标准目录（`E:\Program Files\哔哩哔哩\bilibili\`、`C:\...` 或 `D:\...`）或已在运行。
 
 ## 安装
@@ -50,7 +52,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install "torch==2.6.0+cu126" "torchaudio==2.6.0+cu126" --index-url https://download.pytorch.org/whl/cu126
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# 下载模型（ModelScope，约 7.7GB）；最小集合用 --set turbo --set whisper
+# 下载模型（约 7.8GB，含 Demucs 与说话人模型）；最小集合用 --set turbo --set whisper
 .\.venv\Scripts\python.exe .\scripts\download_models.py
 
 # 只检查模型文件
@@ -66,7 +68,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-如果 `chatterbox-tts` 把 torch 换成了 CPU 版，请重新安装对应的 CUDA wheel。模型目录为 `models/chatterbox-turbo/`（默认引擎，约 2.9GB）、`models/chatterbox/`（Multilingual 回退，约 3.2GB）和 `models/faster-whisper-turbo/`（ASR，约 1.55GB）。下载器默认从 ModelScope 获取；`--source huggingface` 可选，但在当前网络未验证。
+如果 `chatterbox-tts` 把 torch 换成了 CPU 版，请重新安装对应的 CUDA wheel。模型目录为 `models/chatterbox-turbo/`（默认引擎，约 2.9GB）、`models/chatterbox/`（Multilingual 回退，约 3.2GB）、`models/faster-whisper-turbo/`（ASR，约 1.55GB）、`models/demucs/`（htdemucs，约 84MB）和 `models/polyvoice/`（两个 ONNX 模型，约 8.4MB）。`requirements.txt` 已包含 `demucs-infer` 与 `polyvoice`，可选功能仅在设置中选中时加载。ASR 基座模型默认从 ModelScope 获取；用 `--set demucs --set diarization` 可单独下载后两项。`--source huggingface` 可选，但在当前网络未验证。
 
 ## 使用
 
@@ -87,7 +89,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-bili-dub
 | 前 30 / 45 / 60 秒 | 生成指定长度的预览 |
 | 从当前进度起 45 秒 | 从当前位置取 45 秒预览 |
 
-点击生成后视频会暂停，首块就绪时自动定位到起点并播放。工具栏显示「已预生成至 mm:ss」。播放到未生成区域时视频自动暂停并显示等待提示，新块到达后自动恢复。按钮包括「停止生成」「还原原声 / 启用英语配音」「静音英语 / 恢复英语音量」和「SRT 字幕」。切换到其他视频会取消当前生成会话。
+点击生成后视频会暂停，首块就绪时自动定位到起点并播放。工具栏显示「已预生成至 mm:ss」。播放到未生成区域时视频自动暂停并显示等待提示，新块到达后自动恢复。按钮包括「停止生成」「还原原声 / 启用英语配音」「静音英语 / 恢复英语音量」「隐藏英文字幕 / 显示英文字幕」和「SRT 字幕」。切换到其他视频会取消当前生成会话。
+
+### 设置
+
+展开面板底部的「设置」，修改后点击「保存设置」；保存后新任务生效。桌面端与 Chrome 扩展共用同一套后端设置。
+
+| 设置 | 说明 |
+|---|---|
+| 语音识别 | 本地 Whisper（默认）或云端 ASR（OpenAI 兼容）。云端需填 Base URL、模型、API Key；可勾选云端失败时回退本地。Base URL 可填 `https://服务/v1`，也可填完整的 `/audio/transcriptions` 端点。 |
+| 背景音 | 侧声道（默认，最快）；Demucs 人声/伴奏分离（需 GPU，较慢；用分离出的 vocals 识别、伴奏作背景）；关闭背景。 |
+| 说话人区分 | 关闭（默认）或自动（polyvoice，实验）。检测到多个说话人且每人语音足够长时，为每人缓存参考音色并在句间切换；语音不足的说话人使用主音色；超过 20 分钟回退单音色。 |
+| 显示英语字幕 | 控制字幕叠层。操作区的「隐藏英文字幕 / 显示英文字幕」即时切换并保存。隐藏不影响 SRT 下载。 |
+
+云端 ASR 走 `POST {base_url}/audio/transcriptions`，使用 multipart 文件、`model`、`response_format=verbose_json`，并读取返回的 `segments` 时间戳（可选词时间戳）。兼容服务可参考 OpenAI 或 Groq 的接口（本项目只用本地 mock 验证协议）。API Key 只写入本机 `runtime/settings.json`（明文），`GET /api/settings` 不会返回它，界面显示“已保存（留空保持不变）”。环境变量可作为默认值：`BILI_DUB_ASR_PROVIDER`、`BILI_DUB_ASR_BASE_URL`、`BILI_DUB_ASR_MODEL`、`BILI_DUB_ASR_API_KEY`、`BILI_DUB_BACKGROUND_MODE`、`BILI_DUB_DIARIZATION_MODE`。
 
 ### Chrome 扩展
 
@@ -122,6 +137,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop-bili-dub.
 | `BILI_DUB_GLOSSARY_FILE` | `runtime/glossary.json` | `source_fixes` 纠错与 `terms` 术语保护；示例见 [config/glossary.kpl.example.json](config/glossary.kpl.example.json) |
 | `BILI_DUB_MODELS_DIR` | `models` | 模型根目录 |
 | `BILI_DUB_TURBO_DIR`、`BILI_DUB_CHATTERBOX_DIR`、`BILI_DUB_WHISPER_DIR` | 各自 `models/*` 子目录 | 单独覆盖模型目录 |
+| `BILI_DUB_DEMUCS_DIR`、`BILI_DUB_POLYVOICE_DIR` | `models/demucs`、`models/polyvoice` | 分离/说话人模型目录 |
+| `BILI_DUB_SETTINGS_FILE` | `runtime/settings.json` | 界面设置保存位置 |
+| `BILI_DUB_ASR_PROVIDER`、`BILI_DUB_ASR_BASE_URL`、`BILI_DUB_ASR_MODEL`、`BILI_DUB_ASR_API_KEY` | `local`、空、`whisper-1`、空 | 云端 ASR 默认值（设置文件中保存的值优先） |
+| `BILI_DUB_BACKGROUND_MODE`、`BILI_DUB_DIARIZATION_MODE` | `side_channel`、`off` | 背景与说话人选项的默认值 |
 | `BILI_DUB_FFMPEG` | 自动查找 | ffmpeg 可执行文件路径 |
 | `BILI_DUB_MAX_STRETCH` | `1.5` | 单句最大保音高加速倍数 |
 | `BILI_DUB_MAX_CLIP_SECONDS` | `7200` | 单任务最大范围（秒） |
@@ -147,6 +166,8 @@ $env:BILI_DUB_LLM_MODEL = '<model>'
 
 ```http
 GET  /health
+GET  /api/settings
+PUT  /api/settings
 POST /api/jobs
 GET  /api/jobs/{id}
 POST /api/jobs/{id}/cancel
@@ -168,6 +189,8 @@ $job.id
 
 `GET /health` 返回模型文件、GPU、当前任务和 `warmup` 状态（`starting` / `loading` / `ready` / `error` / `disabled`）。滚动任务的 `result.blocks[]`、`cues[]` 和 `readyUntil`（绝对视频时间）会随生成增加；块音频地址是 `/api/jobs/{id}/blocks/{index}/audio`。预览结果包含 `audioUrl`、`cues` 和一个单元素 `blocks`。任务状态包括 `queued`、`preparing`、`streaming`、`done`、`cancelled`、`error`。
 
+`GET /api/settings` 返回 `asr`（不含 `api_key`，只有 `api_key_set`）、`background_mode`、`diarization_mode`、`subtitles.show` 与 `capabilities`（Demucs/polyvoice 模块和权重是否可用）。`PUT /api/settings` 接受同样结构的部分更新：`asr.api_key` 只有传新值才覆盖已保存的 key，`asr.clear_api_key=true` 清除；`asr.provider=cloud` 时校验 Base URL 与模型名。设置写入 `runtime/settings.json`。结果的 `backgroundMode`、`diarization`、`speakers` 记录所选增强；开启多说话人时 `cues[].speaker` 和 `speakers[].label` 标注说话人。
+
 ## 目录
 
 ```text
@@ -182,7 +205,7 @@ tests/           离线单元测试
 config/          术语表示例
 ```
 
-主要模块：`backend/streaming.py` 负责滚动切块与发布，`backend/pipeline.py` 负责短片段，`backend/tts.py` 管引擎与音色参考，`extension/core.js` 管播放器、字幕和缓冲等待。更详细的设计见 [docs/WORK_SUMMARY.md](docs/WORK_SUMMARY.md) 和 [skills/bili-english-dub/references/architecture.md](skills/bili-english-dub/references/architecture.md)。
+主要模块：`backend/streaming.py` 负责滚动切块与发布，`backend/pipeline.py` 负责短片段，`backend/tts.py` 管引擎与多参考音色缓存，`backend/settings.py` 管设置，`backend/asr.py` 管本地/云端 ASR，`backend/separate.py` 与 `backend/diarize.py` 管可选的 Demucs/polyvoice，`extension/core.js` 管播放器、字幕、设置界面和缓冲等待。更详细的设计见 [docs/WORK_SUMMARY.md](docs/WORK_SUMMARY.md) 和 [skills/bili-english-dub/references/architecture.md](skills/bili-english-dub/references/architecture.md)。
 
 ## Agent Skill
 
@@ -203,23 +226,25 @@ config/          术语表示例
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-20 项离线单元测试通过，不需要 GPU 或模型。端到端结果与原始数据见 [samples/README.md](samples/README.md)、[259 秒滚动摘要](samples/stream-259-summary.json)、[回听 QA](samples/stream-259-qa.json) 和 [Turbo 基准](samples/turbo-benchmark.json)。
+32 项离线单元测试通过，不需要 GPU 或模型（新增设置密钥脱敏、云 ASR mock、混音模式、说话人 turn 分配与参考拼接、TTS 多参考切换）。端到端结果与原始数据见 [samples/README.md](samples/README.md)、[259 秒滚动摘要](samples/stream-259-summary.json)、[回听 QA](samples/stream-259-qa.json)、[Turbo 基准](samples/turbo-benchmark.json) 和 [0.3.0 功能实测](samples/features-0.3.json)。
 
 ## 已知限制
 
 - 不是逐字同传。滚动模式需要先准备首块，之后才能播放；生成落后于播放时播放器会暂停等待。
 - 已完整验证 259 秒整片滚动和 90 秒回归；更长视频受 `MAX_CLIP_SECONDS=7200` 限制，30 分钟以上未压测。
 - 默认翻译使用免费 Edge 端点，专名和口语可能译错；259 秒测试 WER 7.97%，40 句中有 21 句变速、3 句裁尾。可改用 LLM 和术语表。
-- 音色为克隆近似。259 秒平均 VoiceEncoder 余弦相似度 0.729；单个会话只用一个参考音色，多人或噪声会降低效果。更看重音色可设 `BILI_DUB_TTS=multilingual`，但速度较慢。
+- 音色为克隆近似。259 秒平均 VoiceEncoder 余弦相似度 0.729。默认单会话单参考；开启说话人区分后可缓存多组参考并在句间切换，但依赖 polyvoice 的聚类结果和每人 ≥5.3 秒有效语音；聚类可能把同一人拆成多簇或把不同人合并。该功能为实验性：双人合成音频和真实 Turbo 切换已验证，尚未在真实双人 B 站节目上完整验证。更看重音色可设 `BILI_DUB_TTS=multilingual`，但速度较慢。
 - 官方客户端只在 1.10.0.2235 上验证；客户端升级可能改变调试端口行为。桌面端自动续播在客户端内未单独验证，自动开播、跨块和缓冲恢复已在 Chrome 扩展验证。
 - 主要适配普通 UGC 投稿的公开 `view`/`playurl`；番剧、直播、课程和付费内容未完整适配。其他 GPU 和 CPU 速度未系统评估。
-- 背景是 `(L-R)/2` 侧声道，不是人声分离；无法移除视频里烧录的字幕。
+- 默认背景仍是 `(L-R)/2` 侧声道近似；选 Demucs 才做人声/伴奏神经分离，会增加耗时与显存占用。无法移除视频里烧录的字幕；隐藏英文字幕只影响叠层，SRT 仍可下载。
+- 云端 ASR 仅用本地 mock 验证了请求/解析/回退，未用真实云厂商账号验证延迟、配额、计费与不同模型名；端点必须支持 `verbose_json` 的 segments 时间戳。云端 ASR 与 Demucs 都会增加单块耗时，长视频可能需要更多缓冲等待。
 - Chrome 扩展在 Playwright Chromium 中验证，未上架商店。
 
 ## 隐私与版权
 
 - 后端只监听 `127.0.0.1:8766`，桌面调试端口是 `127.0.0.1:9229`；不要把这两个端口暴露到外网。
 - Cookie 只用于本机后端请求 B 站音频，不保存到任务 JSON。运行记录在 `runtime/`，已被 Git 忽略。
+- 云端 ASR 的 API Key 以明文保存在本机 `runtime/settings.json`（被 Git 忽略）；`GET /api/settings` 不返回该 key。不要公开分享这个文件；可在设置里勾选“清除已保存的 API Key”。
 - 原视频、成片、音频、截图、字幕原文和回听原文不随仓库发布；`samples/` 只保留聚合指标。`.gitignore` 排除了模型、运行数据、`.env` 和这些媒体文件。
 - 模型、翻译服务和 B 站内容遵循各自条款。本项目不绕过会员、付费或版权限制。
 
@@ -229,6 +254,7 @@ config/          术语表示例
 
 - [Chatterbox](https://github.com/resemble-ai/chatterbox)（Resemble AI，MIT）及 `ResembleAI/chatterbox-turbo` 权重
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper)（MIT）与 `mobiuslabsgmbh/faster-whisper-large-v3-turbo`
+- [demucs-infer](https://github.com/openmirlab/demucs-infer) / [Demucs](https://github.com/facebookresearch/demucs)（MIT）与 htdemucs 权重；[polyvoice](https://github.com/ekhodzitsky/polyvoice)（MIT）与 ONNX 权重
 - FFmpeg、FastAPI、uvicorn、soundfile、librosa、Node.js
 
 ## 文档与问题

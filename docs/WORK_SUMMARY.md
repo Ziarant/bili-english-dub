@@ -1,6 +1,6 @@
-# 工作总结：Bili English Dub（0.1.0 → 0.2.1）
+# 工作总结：Bili English Dub（0.1.0 → 0.3.0）
 
-更新时间：2026-12-18。本文总结从原型到长视频滚动配音的主要工作、实测数据与遗留问题。详细使用说明见仓库根目录 [README](../README.md)；选型调研见 [RESEARCH](RESEARCH.md)。
+更新时间：2026-12-19。本文总结从原型到长视频滚动配音及增强功能的主要工作、实测数据与遗留问题。详细使用说明见仓库根目录 [README](../README.md)；选型调研见 [RESEARCH](RESEARCH.md)。
 
 ## 1. 起点与约束
 
@@ -43,6 +43,15 @@
 - **预热后实测**（同一条 755 秒视频，前 120 秒，Turbo/CUDA）：首块 16.5 秒（从提交到可用 18.6 秒），4 块 / 20 句 / 0 句失败，整段 88.5 秒，块 RTF 0.69–0.76，平均相似度 0.9192，6 句变速、6 句裁尾。升级前同视频 120 秒区间冷启动首块 201 秒；第二块 29.6 秒原声用时 18.0 秒（RTF 0.61）。
 - **能否跟上播放**：按 0.2.1 实测块 RTF 0.69–0.76，生成速度约为播放的 1.3–1.45 倍；755 秒整片估算约 9–10 分钟生成完，短于 12.6 分钟播放时长。但整片没有实际跑完，这是按前 120 秒实测外推。预热只把加载移到后端启动阶段，启动后第一次仍要等 `warmup=ready`。
 
+### 0.3.0 新增：云端 ASR、设置、人声分离、说话人区分、字幕开关
+
+- **设置持久化**：新增 `backend/settings.py` 与 `GET/PUT /api/settings`；设置写到 `runtime/settings.json`，可由桌面/扩展的设置面板修改。API Key 只保存在本机设置文件，GET 仅返回 `api_key_set`；支持保留、覆盖、清除，环境变量可作为默认值。面板含 ASR 提供方/端点/模型/Key/失败回退、背景分离、说话人区分、字幕显示与保存按钮。
+- **云端 ASR**：新增 `backend/asr.py`，实现 OpenAI 兼容 `POST /audio/transcriptions`（multipart 文件、model、`verbose_json`，解析 segments/words）；云端失败默认回退本地 Whisper。用本地 mock 端点端到端验证：20 秒预览任务约 13 秒完成，3 条字幕来自 mock，`asrDevice=cloud`、`asrProvider=cloud`。未用真实云厂商账号验证延迟、配额或计费。
+- **Demucs 人声/伴奏分离**：新增 `backend/separate.py`，依赖 `demucs-infer 4.4.0` 与 htdemucs（约 84MB）。开启后 ASR/参考音色改用分离出的 vocals，伴奏 stems 作为背景；流式模式每块在上下文窗口内分离。预览实测：20 秒音频 GPU 分离 2.2 秒、任务 15 秒完成，结果 `background=demucs-accompaniment`。流式同时开 Demucs 与 diarization 的 35 秒回归用 25.8 秒、2 块 7 句完成。
+- **说话人区分与多音色**：新增 `backend/diarize.py`，依赖 `polyvoice 1.0.0`（约 8.4MB ONNX）。按时间重叠为字幕分配说话人；为每位说话人拼接参考（Turbo 要求 ≥5.3 秒）并用 `VoiceCloneEngine` 缓存/切换 `model.conds`；语音不足的说话人使用主音色，超过 20 分钟回退单音色，分析失败不终止任务。25 秒单说话人预览 0.72 秒、正确回退单音色；合成双人音频识别 2 人，两位各生成 9.5 秒参考，真实 Turbo 切换后合成 1.9 秒 / 2.38 秒语音，VoiceEncoder 相似度 0.869 / 0.859。尚未在真实双人 B 站节目上完整验证。
+- **字幕开关**：`extension/core.js` 增加「隐藏英文字幕 / 显示英文字幕」按钮和设置项；关闭时立即隐藏叠层并保存到后端，不影响 SRT 下载。
+- **UI 验证**：Playwright Chromium 未打包扩展内验证设置读取、保存 Demucs+auto、恢复 side_channel+off、云端字段切换；30 秒预览约 21 秒完成（5 句）；字幕隐藏/显示按钮与后端 `subtitles.show` 同步。
+
 ## 3. 实测数据
 
 | 测试 | 配置 | 结果 |
@@ -54,9 +63,15 @@
 | **259.1 秒整片滚动（BV1wRC9z7Ebf）** | Turbo，stream=true，start=0，片头到片尾 | **9 块 / 40 句，0 失败；102.4 秒（含首次加载）≈ 2.5×实时**；单块 RTF 0.21–0.44；平均音色相似度 0.729；回听 389 词 / 385 听到 / 31 次编辑，**WER 7.97%**；21/40 句变速、3/40 句裁尾 |
 | 755 秒视频前 120 秒（BV1R119zgEAs），0.2.0 未预热 | Turbo，stream=true，start=0,duration=120 | 首块 201 秒（冷加载）；第二块 29.6 秒原声用时 18.0 秒（RTF 0.61）；该次基准因测试方式中止，未用于整段耗时 |
 | 755 秒视频前 120 秒，0.2.1 预热后 | Turbo，`/health.warmup=ready` 后提交 | 首块 16.5 秒（提交到可用 18.6 秒）；4 块 / 20 句 / 0 失败；88.5 秒；块 RTF 0.69–0.76；平均音色相似度 0.9192；6 句变速、6 句裁尾 |
+| 云端 ASR，20 秒预览，本地 mock 端点 | OpenAI 兼容，api_key 本地保存/脱敏 | 3 句、约 13 秒完成；`asrDevice=cloud`；请求含 Authorization/文件/model/verbose_json |
+| Demucs，20 秒预览 | htdemucs，CUDA | 分离 2.2 秒；任务 15 秒；2 句；`background=demucs-accompaniment` |
+| 流式 35 秒，Demucs + diarization | polyvoice 识别 1 人；单音色 | 2 块 / 7 句；25.8 秒；`backgroundMode=demucs`、`diarization.enabled=true` |
+| polyvoice 单说话人预览，25 秒 | CPU | 0.72 秒、1 个说话人、回退单音色 |
+| 合成双人 + Turbo 多参考切换 | 2 个本地单人片段拼接 | 识别 2 人；2 个 9.5 秒参考；真实 Turbo 生成 1.9 秒 / 2.38 秒；相似度 0.869 / 0.859 |
+| 扩展 UI 设置/字幕 | Playwright Chromium + MV3 | 设置读写、Demucs/auto 保存与恢复、云端字段切换、30 秒预览（21 秒/5 句）、字幕隐藏/显示并持久化 |
 | 扩展端端到端 | Playwright Chromium + 未打包 MV3，后端隔离 8770 | 首块约 13 秒（引擎已热）自动开播；跨块音轨切换；跳到 80.2 秒未生成区自动暂停缓冲，后台 `readyUntil` 达 86.9 秒后自动恢复；取消后后台 `cancelled`、UI 回到可重试 |
 | 官方桌面端接入 | 强刷后加载 0.2.0 core，BV1D7CRzhEwh 的 45 秒滚动任务 | 2 块 / 7 句，0 失败；桌面端按 8766 块 URL 加载音轨（readyState=4、29.57 秒）并同步字幕/状态；测试时视频原本暂停，故未在该客户端验证自动续播；自动缓冲/续播已由扩展端覆盖 |
-| 单元测试 | 离线 | 20/20 通过（Cookie 注入防护、术语保护、TTS 文本拆分、切块/裁剪、模型复用等） |
+| 单元测试 | 离线 | 32/32 通过（新增设置脱敏/校验、云 ASR mock、混音模式、说话人分配与参考拼接、TTS 多参考切换） |
 
 口径提醒：音色相似度是 Chatterbox VoiceEncoder 余弦值，不是人工听感/MOS；“回听 WER”由 faster-whisper 对合成英语音轨再转写后与字幕比较，属于模型链自检，不是人工校对。
 
@@ -73,11 +88,11 @@
 ## 5. 已知问题与后续方向
 
 - **翻译质量**：默认免费 Edge 端点会译错专名/代词/口语；本次 259 秒测试 WER 7.97%，说明仍有可感知差异。改进：更强的 OpenAI 兼容 LLM（可加术语表/上下文整句翻译）、人工校对、为每块保留上下文一致性。
-- **音色与说话人**：长片只用一个参考；多人/重叠/噪声会降低相似度；259 秒平均 0.729。改进：按说话人 embedding 聚类选参考/分配音色，或换更强 TTS。
+- **音色与说话人**：默认仍是单参考；0.3.0 已把 polyvoice 聚类与多参考切换做成实验选项，但聚类可能过度切分/合并，且 Turbo 参考需 ≥5.3 秒，语音不足的说话人仍使用主音色；真实多人节目效果未验证。259 秒单音色平均相似度 0.729。
 - **对齐截尾**：时间槽过紧时仍会变速（21 句）与裁尾（3 句）；可通过更细的 VAD 切句、允许微调下一句起点或更长延迟预算改进。
-- **验证范围**：完整实测 90 秒与 259 秒滚动；755 秒视频只测前 120 秒（4 块 20 句）；30 分钟到 2 小时（上限 7200s）未压测；桌面端自动续播在官方客户端未单独验证（测试时用户原视频为暂停态）；Chrome 扩展在 Playwright Chromium 中验证，未上架商店。
+- **验证范围**：完整实测 90 秒与 259 秒滚动；755 秒视频只测前 120 秒（4 块 20 句）；35 秒流式增强回归；多说话人仅合成双人音频 + 单元测试，真实 B 站多人节目未验证；30 分钟到 2 小时（上限 7200s）未压测；桌面端自动续播在官方客户端未单独验证；Chrome 扩展在 Playwright Chromium 中验证，未上架商店。
 - **平台与依赖**：Windows 主路径；客户端版本依赖 1.10.0.2235；B 站接口/免密钥翻译端点可能变化；其他 GPU/CPU 性能未系统评估。
-- **背景音**：`(L-R)/2` 侧声道是轻量近似，不是人声分离；人声不居中或双声道差异大时效果下降。
+- **背景音**：默认 `(L-R)/2` 侧声道是轻量近似；0.3.0 可选 Demucs 神经分离，但耗时/显存更高，尚未对其他音乐类型做听感评测。
 - **原生字幕**：烧录在视频里的中文字幕无法被音轨替换去除；英语字幕是额外叠层。
 
 ## 6. 相关文件
@@ -85,5 +100,5 @@
 - [README](../README.md)：精简版安装、使用、API、配置与限制。
 - [Agent skill](../skills/bili-english-dub/SKILL.md)：给 agent 使用的操作/修改指南。
 - [架构参考](../skills/bili-english-dub/references/architecture.md) 与 [运维参考](../skills/bili-english-dub/references/operations.md)。
-- [实测摘要](../samples/stream-259-summary.json)、[回听 QA](../samples/stream-259-qa.json)、[Turbo 基准](../samples/turbo-benchmark.json)、[755 秒视频前 120 秒效率数据](../samples/efficiency-bv1r119.json)。
-- 源码：`backend/streaming.py`、`backend/tts.py`、`backend/jobs.py`、`extension/core.js`、`desktop/adapter.js`、`extension/content.js`、`extension/background.js`、`scripts/download_models.py`。
+- [实测摘要](../samples/stream-259-summary.json)、[回听 QA](../samples/stream-259-qa.json)、[Turbo 基准](../samples/turbo-benchmark.json)、[755 秒视频前 120 秒效率数据](../samples/efficiency-bv1r119.json)、[0.3.0 功能实测](../samples/features-0.3.json)。
+- 源码：`backend/settings.py`、`backend/asr.py`、`backend/separate.py`、`backend/diarize.py`、`backend/streaming.py`、`backend/pipeline.py`、`backend/tts.py`、`extension/core.js`、`desktop/adapter.js`、`extension/content.js`、`extension/background.js`、`scripts/download_models.py`。

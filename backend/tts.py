@@ -40,6 +40,8 @@ class VoiceCloneEngine:
         self.log = log or (lambda _msg: None)
         self.reference_path: str | None = None
         self.reference_embedding: np.ndarray | None = None
+        self._reference_cache: dict[str, dict] = {}
+        self.active_reference_key: str = "default"
 
     def _select_device(self) -> str:
         requested = config.requested_device()
@@ -156,7 +158,13 @@ class VoiceCloneEngine:
         emb = self.model.ve.embeds_from_wavs([arr], sample_rate=16000)
         return np.asarray(emb, dtype=np.float32).reshape(-1)
 
-    def prepare_reference(self, wav_path: str | Path) -> None:
+    def prepare_reference(
+        self,
+        wav_path: str | Path,
+        *,
+        key: str | None = None,
+        meta: dict | None = None,
+    ) -> None:
         self.load()
         assert self.model is not None
         wav_path = Path(wav_path)
@@ -177,10 +185,33 @@ class VoiceCloneEngine:
                 wav = wav.mean(axis=1)
             self.reference_embedding = self._embed_audio(wav, sr)
             self.reference_path = str(wav_path)
+            cache_key = key or "default"
+            self.active_reference_key = cache_key
+            self._reference_cache[cache_key] = {
+                "conds": self.model.conds,
+                "embedding": self.reference_embedding.copy()
+                if self.reference_embedding is not None
+                else None,
+                "path": str(wav_path),
+                "meta": dict(meta or {}),
+            }
         except TTSError:
             raise
         except Exception as exc:  # noqa: BLE001
             raise TTSError(f"提取原说话人音色失败: {exc}") from exc
+
+    def has_reference(self, key: str) -> bool:
+        return key in self._reference_cache
+
+    def use_reference(self, key: str) -> None:
+        """Switch to a previously prepared speaker's cached conditionals."""
+        entry = self._reference_cache.get(key)
+        if entry is None or entry.get("conds") is None:
+            raise TTSError(f"未准备的音色参考: {key}")
+        self.model.conds = entry["conds"]  # type: ignore[union-attr]
+        self.reference_embedding = entry.get("embedding")
+        self.reference_path = entry.get("path")
+        self.active_reference_key = key
 
     @staticmethod
     def _clean_text(text: str) -> str:

@@ -1,11 +1,16 @@
+import json
+import os
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import soundfile as sf
 
-from backend import bili, media, streaming, transcribe, translate, tts
+from backend import asr, bili, config, diarize, media, settings, streaming, transcribe, translate, tts
 
 
 class TestBilibiliParsing(unittest.TestCase):
@@ -171,6 +176,259 @@ class TestStreamingHelpers(unittest.TestCase):
         self.assertEqual(shifted["start"], 0.0)
         self.assertEqual(shifted["end"], 1.0)
         self.assertIsNone(streaming._shift_segment(seg, -5.0, 1.0))
+
+
+class TestSettings(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = mock.patch.object(
+            config, "SETTINGS_FILE", Path(self.tmp.name) / "settings.json"
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        keys = [
+            key
+            for key in list(os.environ)
+            if key.startswith("BILI_DUB_ASR_")
+            or key in ("BILI_DUB_BACKGROUND_MODE", "BILI_DUB_DIARIZATION_MODE")
+        ]
+        saved = {key: os.environ.pop(key) for key in keys}
+        self.addCleanup(os.environ.update, saved)
+
+    def test_defaults_and_public_shape(self):
+        public = settings.public_settings()
+        self.assertEqual(public["asr"]["provider"], "local")
+        self.assertNotIn("api_key", public["asr"])
+        self.assertFalse(public["asr"]["api_key_set"])
+        self.assertEqual(public["background_mode"], "side_channel")
+        self.assertEqual(public["diarization_mode"], "off")
+        self.assertTrue(public["subtitles"]["show"])
+        self.assertIn("asrProviders", public["capabilities"])
+
+    def test_cloud_key_is_masked_preserved_and_cleared(self):
+        saved = settings.update_settings(
+            {
+                "asr": {
+                    "provider": "cloud",
+                    "base_url": "https://example.test/v1",
+                    "model": "mock-whisper",
+                    "api_key": "sk-unit-secret",
+                }
+            }
+        )
+        self.assertTrue(saved["asr"]["api_key_set"])
+        self.assertNotIn("api_key", saved["asr"])
+        raw = Path(config.SETTINGS_FILE).read_text(encoding="utf-8")
+        self.assertIn("sk-unit-secret", raw)
+        # Saving an unrelated setting keeps the stored secret.
+        settings.update_settings({"subtitles": {"show": False}})
+        self.assertTrue(settings.public_settings()["asr"]["api_key_set"])
+        self.assertIn("sk-unit-secret", Path(config.SETTINGS_FILE).read_text(encoding="utf-8"))
+        # Explicit clear removes it.
+        cleared = settings.update_settings({"asr": {"clear_api_key": True}})
+        self.assertFalse(cleared["asr"]["api_key_set"])
+        self.assertNotIn("sk-unit-secret", Path(config.SETTINGS_FILE).read_text(encoding="utf-8"))
+
+    def test_cloud_requires_url(self):
+        with self.assertRaises(ValueError):
+            settings.update_settings({"asr": {"provider": "cloud", "base_url": ""}})
+
+    def test_unavailable_optional_features_rejected(self):
+        caps = settings.capabilities()
+        caps.update(demucs=False, polyvoice=False)
+        with mock.patch.object(settings, "capabilities", return_value=caps):
+            with self.assertRaises(ValueError):
+                settings.update_settings({"background_mode": "demucs"})
+            with self.assertRaises(ValueError):
+                settings.update_settings({"diarization_mode": "auto"})
+
+    def test_env_key_not_persisted_when_saving_other_settings(self):
+        os.environ["BILI_DUB_ASR_API_KEY"] = "sk-env-only"
+        saved = settings.update_settings({"subtitles": {"show": False}})
+        self.assertTrue(saved["asr"]["api_key_set"])
+        raw = Path(config.SETTINGS_FILE).read_text(encoding="utf-8")
+        self.assertNotIn("sk-env-only", raw)
+
+
+class _MockAsrHandler(BaseHTTPRequestHandler):
+    received: dict = {}
+
+    def do_POST(self):
+        if self.path != "/v1/audio/transcriptions":
+            data = json.dumps({"error": {"message": "not found"}}).encode("utf-8")
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length)
+        type(self).received = {
+            "path": self.path,
+            "authorization": self.headers.get("Authorization"),
+            "body": body,
+        }
+        payload = {
+            "language": "chinese",
+            "duration": 2.0,
+            "segments": [
+                {"start": 0.1, "end": 0.7, "text": "你好", "avg_logprob": -0.2},
+                {"start": 0.9, "end": 1.6, "text": "世界", "avg_logprob": -0.2},
+            ],
+            "words": [{"start": 0.1, "end": 0.6, "word": "你好"}],
+        }
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+class TestCloudAsr(unittest.TestCase):
+    def setUp(self):
+        _MockAsrHandler.received = {}
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockAsrHandler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.wav = Path(self.tmp.name) / "sample.wav"
+        sf.write(str(self.wav), np.zeros(16000, dtype=np.float32), 16000)
+        self.port = self.server.server_address[1]
+        self.cfg = {
+            "provider": "cloud",
+            "base_url": f"http://127.0.0.1:{self.port}/v1",
+            "model": "mock-whisper",
+            "api_key": "sk-test-123",
+            "timeout_seconds": 20,
+            "fallback_to_local": False,
+        }
+
+    def test_request_shape_and_parse(self):
+        result = asr.transcribe_cloud(self.wav, self.cfg, group=False)
+        received = _MockAsrHandler.received
+        self.assertEqual(received["path"], "/v1/audio/transcriptions")
+        self.assertEqual(received["authorization"], "Bearer sk-test-123")
+        self.assertIn(b"mock-whisper", received["body"])
+        self.assertIn(b"verbose_json", received["body"])
+        self.assertIn(b"sample.wav", received["body"])
+        self.assertEqual(result["language"], "zh")
+        self.assertEqual(result["device"], "cloud")
+        self.assertEqual(len(result["segments"]), 2)
+        self.assertEqual(result["segments"][0]["text"], "你好")
+        self.assertEqual(result["segments"][0]["words"][0]["word"], "你好")
+
+    def test_grouped_request_and_http_error(self):
+        grouped = asr.transcribe_cloud(self.wav, self.cfg, group=True)
+        self.assertGreaterEqual(len(grouped["segments"]), 1)
+        bad = dict(self.cfg, base_url=f"http://127.0.0.1:{self.port}/nope")
+        with self.assertRaises(transcribe.TranscriptionError) as caught:
+            asr.transcribe_cloud(self.wav, bad, group=False)
+        self.assertIn("404", str(caught.exception))
+
+    def test_cloud_failure_falls_back_to_local(self):
+        fake = mock.Mock()
+        fake.transcribe.return_value = {"segments": [], "language": "zh", "device": "cuda"}
+        with mock.patch.object(asr, "transcribe_cloud", side_effect=RuntimeError("cloud down")):
+            with mock.patch.object(transcribe, "get_shared_recognizer", return_value=fake):
+                result = asr.transcribe_audio(
+                    self.wav, config=dict(self.cfg, fallback_to_local=True), log=lambda m: None
+                )
+        self.assertEqual(result["device"], "local-fallback")
+        fake.transcribe.assert_called_once()
+
+
+class TestSeparationAndDiarizationHelpers(unittest.TestCase):
+    def test_mix_modes(self):
+        voice = np.full(2400, 0.1, dtype=np.float32)
+        bed = np.column_stack([np.full(2400, 0.2), np.full(2400, -0.2)]).astype(np.float32)
+        off, off_bg = media.mix_voice_and_background(voice, bed, mode="off")
+        self.assertFalse(off_bg)
+        self.assertTrue(np.allclose(off[:, 0], voice * config.VOICE_GAIN))
+        mixed, bg = media.mix_voice_and_background(voice, bed, mode="accompaniment")
+        self.assertTrue(bg)
+        self.assertTrue(
+            np.allclose(mixed[:, 0], voice * config.VOICE_GAIN + bed[:, 0] * config.BACKGROUND_GAIN)
+        )
+
+    def test_assign_speakers_and_totals(self):
+        turns = [
+            {"speaker": 0, "start": 0.0, "end": 4.0},
+            {"speaker": 1, "start": 4.2, "end": 9.0},
+            {"speaker": 0, "start": 9.2, "end": 12.0},
+        ]
+        segments = [
+            {"start": 0.5, "end": 3.8},
+            {"start": 4.4, "end": 8.5},
+            {"start": 9.3, "end": 11.8},
+        ]
+        diarize.assign_speakers(turns, segments)
+        self.assertEqual([seg["speaker"] for seg in segments], [0, 1, 0])
+        totals = diarize.speaker_totals(turns)
+        self.assertAlmostEqual(totals[0], 6.8)
+        self.assertAlmostEqual(totals[1], 4.8)
+        self.assertEqual(diarize.primary_speaker(turns), 0)
+
+    def test_build_reference_threshold_and_file(self):
+        sr = 16000
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "voice.wav"
+            sf.write(str(wav), 0.1 * np.sin(np.arange(sr * 12) / 100.0).astype(np.float32), sr)
+            turns = [
+                {"speaker": 0, "start": 0.0, "end": 4.0},
+                {"speaker": 1, "start": 4.2, "end": 9.0},
+                {"speaker": 0, "start": 9.2, "end": 12.0},
+            ]
+            first = diarize.build_reference(wav, turns, 0, Path(tmp) / "s0.wav")
+            second = diarize.build_reference(wav, turns, 1, Path(tmp) / "s1.wav")
+        self.assertIsNotNone(first)
+        self.assertGreaterEqual(first["duration"], 5.3)
+        self.assertIsNone(second)
+
+
+class _FakeVoiceEncoder:
+    def embeds_from_wavs(self, wavs, sample_rate=16000):
+        return np.array([[1.0, 0.0]], dtype=np.float32)
+
+
+class _FakeConditionModel:
+    def __init__(self):
+        self.conds = None
+        self.ve = _FakeVoiceEncoder()
+
+    def prepare_conditionals(self, path, exaggeration=0.5):
+        self.conds = "conds:" + str(path)
+
+
+class TestMultiReferenceTts(unittest.TestCase):
+    def test_reference_cache_switching(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            one = Path(tmp) / "one.wav"
+            two = Path(tmp) / "two.wav"
+            sf.write(str(one), 0.1 * np.ones(16000, dtype=np.float32), 16000)
+            sf.write(str(two), 0.2 * np.ones(16000, dtype=np.float32), 16000)
+            engine = tts.VoiceCloneEngine(log=lambda m: None)
+            engine.model = _FakeConditionModel()
+            engine.backend = "multilingual"
+            engine.device = "cpu"
+            engine.prepare_reference(one, key="speaker:0")
+            engine.prepare_reference(two, key="speaker:1")
+            self.assertTrue(engine.model.conds.endswith("two.wav"))
+            engine.use_reference("speaker:0")
+            self.assertTrue(engine.model.conds.endswith("one.wav"))
+            engine.use_reference("speaker:1")
+            self.assertTrue(engine.model.conds.endswith("two.wav"))
+            self.assertEqual(engine.active_reference_key, "speaker:1")
+            with self.assertRaises(tts.TTSError):
+                engine.use_reference("missing")
 
 
 if __name__ == "__main__":

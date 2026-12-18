@@ -121,6 +121,18 @@
       return fetchJson("/health", {}, 4500);
     },
 
+    getSettings: function () {
+      return fetchJson("/api/settings", {}, 15000);
+    },
+
+    saveSettings: function (payload) {
+      return fetchJson("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {}),
+      }, 30000);
+    },
+
     createJob: async function (payload) {
       var info = getPageInfo();
       var body = Object.assign({}, payload || {}, {

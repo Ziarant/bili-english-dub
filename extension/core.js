@@ -74,6 +74,13 @@
     resumeAfterFirstChunk: false,
     cancelButton: null,
     bufferNote: null,
+    settings: null,
+    settingsMeta: null,
+    settingsLoaded: false,
+    settingsLoading: null,
+    settingsFields: null,
+    subtitleButton: null,
+    showSubtitles: true,
     origMuted: false,
     wasMutedByDub: false,
     gainCtx: null,
@@ -158,6 +165,151 @@
 
   function isPlayableJob(job) {
     return !!(job && job.result && chunksForJob(job).length > 0);
+  }
+
+  function applySettingsToUi(settings) {
+    if (!settings) return;
+    S.settings = settings;
+    S.settingsMeta = settings.capabilities || S.settingsMeta || {};
+    S.showSubtitles = !(settings.subtitles && settings.subtitles.show === false);
+    if (S.settingsFields) {
+      var f = S.settingsFields;
+      var asr = settings.asr || {};
+      f.asrProvider.value = asr.provider || "local";
+      f.asrBaseUrl.value = asr.base_url || "";
+      f.asrModel.value = asr.model || "whisper-1";
+      f.asrFallback.checked = asr.fallback_to_local !== false;
+      f.asrApiKey.value = "";
+      f.asrClearKey.checked = false;
+      f.asrApiKey.placeholder = asr.api_key_set ? "已保存（留空保持不变）" : "sk-...";
+      f.asrClearKey.parentNode.style.display = asr.api_key_set ? "flex" : "none";
+      f.bgSelect.value = settings.background_mode || "side_channel";
+      f.diarSelect.value = settings.diarization_mode || "off";
+      f.subtitleCheck.checked = S.showSubtitles;
+      var caps = S.settingsMeta || {};
+      var demucsOption = f.bgSelect.querySelector('option[value="demucs"]');
+      var diarOption = f.diarSelect.querySelector('option[value="auto"]');
+      if (demucsOption) {
+        demucsOption.disabled = !caps.demucs;
+        demucsOption.textContent = caps.demucs
+          ? "Demucs 人声/伴奏分离"
+          : "Demucs 人声/伴奏分离（未安装或缺少权重）";
+      }
+      if (diarOption) {
+        diarOption.disabled = !caps.polyvoice;
+        diarOption.textContent = caps.polyvoice
+          ? "自动区分说话人（实验）"
+          : "自动区分说话人（需安装 polyvoice 与模型）";
+      }
+      var unavailable = [];
+      if (!caps.demucs) unavailable.push("Demucs 不可用");
+      if (!caps.polyvoice) unavailable.push("polyvoice 不可用");
+      f.featureHint.textContent = unavailable.length
+        ? unavailable.join("；") + "。先安装 requirements 并运行 scripts/download_models.py。"
+        : "";
+      syncSettingsUi();
+    }
+    if (!S.showSubtitles) hideSubtitle();
+    if (S.subtitleButton) {
+      S.subtitleButton.textContent = S.showSubtitles ? "隐藏英文字幕" : "显示英文字幕";
+    }
+  }
+
+  function syncSettingsUi() {
+    if (!S.settingsFields) return;
+    S.settingsFields.cloudBox.style.display =
+      S.settingsFields.asrProvider.value === "cloud" ? "block" : "none";
+  }
+
+  function loadSettings(force) {
+    var adapter = getAdapter();
+    if (!adapter || typeof adapter.getSettings !== "function") return Promise.resolve(null);
+    if (!force && S.settingsLoaded) return Promise.resolve(S.settings);
+    if (S.settingsLoading && !force) return S.settingsLoading;
+    var pending = adapter.getSettings().then(function (settings) {
+      if (settings) {
+        applySettingsToUi(settings);
+        S.settingsLoaded = true;
+      }
+      return settings;
+    }).catch(function () {
+      return null;
+    }).then(function (value) {
+      S.settingsLoading = null;
+      return value;
+    });
+    S.settingsLoading = pending;
+    return pending;
+  }
+
+  function applySubtitleVisibility(show) {
+    S.showSubtitles = !!show;
+    if (!S.showSubtitles) hideSubtitle();
+    if (S.subtitleButton) {
+      S.subtitleButton.textContent = S.showSubtitles ? "隐藏英文字幕" : "显示英文字幕";
+    }
+    if (S.settingsFields) {
+      S.settingsFields.subtitleCheck.checked = S.showSubtitles;
+    }
+  }
+
+  function persistSubtitleSetting(show) {
+    var adapter = getAdapter();
+    if (!adapter || typeof adapter.saveSettings !== "function") return;
+    adapter.saveSettings({ subtitles: { show: !!show } }).then(function (saved) {
+      if (saved && saved.subtitles && S.settings) S.settings.subtitles = saved.subtitles;
+      if (S.settingsFields) S.settingsFields.status.textContent = "字幕设置已保存";
+    }).catch(function (err) {
+      if (S.settingsFields) {
+        S.settingsFields.status.textContent =
+          "字幕已切换，但保存失败：" + (((err && err.message) || err) + "").slice(0, 120);
+      }
+    });
+  }
+
+  function toggleEnglishSubtitles() {
+    applySubtitleVisibility(!S.showSubtitles);
+    persistSubtitleSetting(S.showSubtitles);
+  }
+
+  async function saveSettingsFromUi() {
+    if (!S.settingsFields) return;
+    var f = S.settingsFields;
+    var adapter = getAdapter();
+    if (!adapter || typeof adapter.saveSettings !== "function") {
+      f.status.textContent = "当前入口不支持保存设置";
+      return;
+    }
+    var payload = {
+      asr: {
+        provider: f.asrProvider.value,
+        base_url: f.asrBaseUrl.value.trim(),
+        model: f.asrModel.value.trim(),
+        fallback_to_local: !!f.asrFallback.checked,
+        timeout_seconds: (S.settings && S.settings.asr && S.settings.asr.timeout_seconds) || 120,
+      },
+      background_mode: f.bgSelect.value,
+      diarization_mode: f.diarSelect.value,
+      subtitles: { show: !!f.subtitleCheck.checked },
+    };
+    var apiKey = f.asrApiKey.value.trim();
+    if (apiKey) payload.asr.api_key = apiKey;
+    if (f.asrClearKey.checked) payload.asr.clear_api_key = true;
+    f.saveBtn.disabled = true;
+    f.status.textContent = "正在保存…";
+    try {
+      var saved = await adapter.saveSettings(payload);
+      if (saved) {
+        applySettingsToUi(saved);
+        S.settingsLoaded = true;
+      }
+      f.status.textContent = "已保存，新任务生效";
+    } catch (err) {
+      f.status.textContent =
+        "保存失败：" + (((err && err.message) || String(err)) + "").slice(0, 180);
+    } finally {
+      f.saveBtn.disabled = false;
+    }
   }
 
   function hideBufferNote() {
@@ -387,6 +539,14 @@
     });
     S.muteButton = muteButton;
     actions.appendChild(muteButton);
+    var subtitleButton = el("button", "bed-secondary", "隐藏英文字幕");
+    subtitleButton.type = "button";
+    subtitleButton.hidden = true;
+    subtitleButton.addEventListener("click", function () {
+      toggleEnglishSubtitles();
+    });
+    S.subtitleButton = subtitleButton;
+    actions.appendChild(subtitleButton);
     var srt = el("a", "bed-secondary bed-link", "SRT 字幕");
     srt.target = "_blank";
     srt.rel = "noreferrer";
@@ -394,6 +554,127 @@
     S.srtLink = srt;
     actions.appendChild(srt);
     panel.appendChild(actions);
+
+    var settingsDetails = el("details", "bed-settings");
+    settingsDetails.appendChild(el("summary", "bed-settings-summary", "设置"));
+    var settingsBody = el("div", "bed-settings-body");
+
+    function selectOption(select, value, text) {
+      var option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      select.appendChild(option);
+    }
+    function settingRow(label, control) {
+      var row = el("label", "bed-setting-row");
+      row.appendChild(el("span", "bed-setting-label", label));
+      row.appendChild(control);
+      return row;
+    }
+    function stackedInput(label, input) {
+      var row = el("label", "bed-setting-stack");
+      row.appendChild(el("span", "bed-setting-label", label));
+      row.appendChild(input);
+      return row;
+    }
+    function makeInput(type, placeholder, value) {
+      var input = document.createElement("input");
+      input.type = type;
+      input.className = "bed-input";
+      if (placeholder) input.placeholder = placeholder;
+      if (value !== undefined) input.value = value;
+      return input;
+    }
+
+    var asrProvider = document.createElement("select");
+    asrProvider.className = "bed-select bed-setting-select";
+    selectOption(asrProvider, "local", "本地 Whisper（默认）");
+    selectOption(asrProvider, "cloud", "云端 ASR（OpenAI 兼容）");
+    settingsBody.appendChild(settingRow("语音识别", asrProvider));
+
+    var cloudBox = el("div", "bed-settings-cloud");
+    var asrBaseUrl = makeInput("url", "https://api.openai.com/v1");
+    cloudBox.appendChild(stackedInput("Base URL（兼容 /audio/transcriptions）", asrBaseUrl));
+    var asrModel = makeInput("text", "whisper-1", "whisper-1");
+    cloudBox.appendChild(stackedInput("模型", asrModel));
+    var asrApiKey = makeInput("password", "sk-...");
+    asrApiKey.autocomplete = "off";
+    cloudBox.appendChild(stackedInput("API Key（只保存在本机）", asrApiKey));
+    var asrClearLabel = el("label", "bed-check-row");
+    var asrClearKey = document.createElement("input");
+    asrClearKey.type = "checkbox";
+    asrClearLabel.appendChild(asrClearKey);
+    asrClearLabel.appendChild(el("span", "", "清除已保存的 API Key"));
+    asrClearLabel.style.display = "none";
+    cloudBox.appendChild(asrClearLabel);
+    var asrFallbackLabel = el("label", "bed-check-row");
+    var asrFallback = document.createElement("input");
+    asrFallback.type = "checkbox";
+    asrFallback.checked = true;
+    asrFallbackLabel.appendChild(asrFallback);
+    asrFallbackLabel.appendChild(el("span", "", "云端失败时回退本地 Whisper"));
+    cloudBox.appendChild(asrFallbackLabel);
+    cloudBox.style.display = "none";
+    settingsBody.appendChild(cloudBox);
+
+    var bgSelect = document.createElement("select");
+    bgSelect.className = "bed-select bed-setting-select";
+    selectOption(bgSelect, "side_channel", "侧声道（默认，快）");
+    selectOption(bgSelect, "demucs", "Demucs 人声/伴奏分离");
+    selectOption(bgSelect, "off", "关闭背景");
+    settingsBody.appendChild(settingRow("背景音", bgSelect));
+
+    var diarSelect = document.createElement("select");
+    diarSelect.className = "bed-select bed-setting-select";
+    selectOption(diarSelect, "off", "关闭（单音色）");
+    selectOption(diarSelect, "auto", "自动区分说话人（实验）");
+    settingsBody.appendChild(settingRow("说话人区分", diarSelect));
+
+    var subtitleSettingLabel = el("label", "bed-check-row");
+    var subtitleCheck = document.createElement("input");
+    subtitleCheck.type = "checkbox";
+    subtitleCheck.checked = true;
+    subtitleSettingLabel.appendChild(subtitleCheck);
+    subtitleSettingLabel.appendChild(el("span", "", "显示英语字幕"));
+    settingsBody.appendChild(subtitleSettingLabel);
+
+    var featureHint = el("div", "bed-settings-hint", "");
+    settingsBody.appendChild(featureHint);
+    var settingsActions = el("div", "bed-settings-actions");
+    var saveSettingsButton = el("button", "bed-secondary bed-settings-save", "保存设置");
+    saveSettingsButton.type = "button";
+    saveSettingsButton.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      saveSettingsFromUi();
+    });
+    var settingsStatus = el("span", "bed-settings-status", "");
+    settingsActions.appendChild(saveSettingsButton);
+    settingsActions.appendChild(settingsStatus);
+    settingsBody.appendChild(settingsActions);
+    settingsDetails.appendChild(settingsBody);
+    panel.appendChild(settingsDetails);
+
+    S.settingsFields = {
+      asrProvider: asrProvider,
+      cloudBox: cloudBox,
+      asrBaseUrl: asrBaseUrl,
+      asrModel: asrModel,
+      asrApiKey: asrApiKey,
+      asrFallback: asrFallback,
+      asrClearKey: asrClearKey,
+      bgSelect: bgSelect,
+      diarSelect: diarSelect,
+      subtitleCheck: subtitleCheck,
+      featureHint: featureHint,
+      status: settingsStatus,
+      saveBtn: saveSettingsButton,
+    };
+    asrProvider.addEventListener("change", syncSettingsUi);
+    subtitleCheck.addEventListener("change", function () {
+      applySubtitleVisibility(subtitleCheck.checked);
+      persistSubtitleSetting(S.showSubtitles);
+    });
 
     var foot = el("div", "bed-foot", "正在连接本地后端…");
     S.foot = foot;
@@ -458,6 +739,7 @@
     S.toggle.hidden = true;
     if (S.muteButton) S.muteButton.hidden = true;
     if (S.cancelButton) S.cancelButton.hidden = true;
+    if (S.subtitleButton) S.subtitleButton.hidden = true;
     S.srtLink.hidden = true;
     hideBufferNote();
     S.autoPausedForBuffer = false;
@@ -545,6 +827,10 @@
         S.muteButton.hidden = !S.dubEnabled;
         S.muteButton.textContent = S.dubMutedByUser ? "恢复英语音量" : "静音英语";
       }
+      if (S.subtitleButton) {
+        S.subtitleButton.hidden = false;
+        S.subtitleButton.textContent = S.showSubtitles ? "隐藏英文字幕" : "显示英文字幕";
+      }
       S.srtLink.hidden = false;
       try {
         S.srtLink.href = getAdapter().subtitleUrl(job);
@@ -554,6 +840,7 @@
     } else {
       S.toggle.hidden = true;
       if (S.muteButton) S.muteButton.hidden = true;
+      if (S.subtitleButton) S.subtitleButton.hidden = true;
       S.srtLink.hidden = true;
     }
     updateToolbar();
@@ -604,6 +891,7 @@
     try {
       var h = await adapter.health();
       S.healthOk = true;
+      if (!S.settingsLoaded) loadSettings();
       var gpu = h && h.gpu;
       var deviceLabel = "CPU";
       if (gpu && gpu.cuda_available) deviceLabel = gpu.name || "CUDA GPU";
@@ -899,6 +1187,10 @@
 
   function showCue(time) {
     if (!S.subtitle || !S.subtitleText || !S.video) return;
+    if (!S.showSubtitles) {
+      hideSubtitle();
+      return;
+    }
     var active = null;
     for (var i = 0; i < S.cues.length; i += 1) {
       var cue = S.cues[i];
@@ -1518,6 +1810,7 @@
         renderIdle();
         refreshHealth();
         lookupSavedJob();
+        loadSettings();
         S.lastTick = setInterval(tickRuntime, 100);
         tickRuntime();
       };
@@ -1525,6 +1818,7 @@
       else document.addEventListener("DOMContentLoaded", boot, { once: true });
     } else {
       refreshHealth();
+      loadSettings();
     }
   }
 
@@ -1567,6 +1861,12 @@
       dubMutedByUser: S.dubMutedByUser,
       currentTime: S.video ? S.video.currentTime : null,
       subtitleVisible: !!(S.subtitle && S.subtitle.style.display === "block"),
+      showSubtitles: S.showSubtitles,
+      settingsLoaded: S.settingsLoaded,
+      asrProvider: S.settings && S.settings.asr ? S.settings.asr.provider : null,
+      backgroundMode: S.settings ? S.settings.background_mode : null,
+      diarizationMode: S.settings ? S.settings.diarization_mode : null,
+      settingsCapabilities: S.settingsMeta || null,
       healthOk: S.healthOk,
       identity: S.identity,
       error: S.job && S.job.error,
@@ -1581,6 +1881,9 @@
     toggleAudioMute: toggleAudioMute,
     cancelActiveJob: cancelActiveJob,
     stopDubbing: stopDubbing,
+    toggleEnglishSubtitles: toggleEnglishSubtitles,
+    loadSettings: loadSettings,
+    saveSettingsFromUi: saveSettingsFromUi,
     triggerFromContext: triggerFromContext,
     getState: getState,
     _startJobAt: function (start, duration) {

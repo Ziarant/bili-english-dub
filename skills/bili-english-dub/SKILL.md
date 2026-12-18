@@ -1,6 +1,6 @@
 ---
 name: bili-english-dub
-description: Install, operate, verify, or extend Bili English Dub — a local Bilibili English dubbing pipeline (faster-whisper ASR, translation, zero-shot voice cloning with Chatterbox Turbo, rolling block pre-generation, and synchronized playback through the official Windows desktop client or a Chrome MV3 extension). Use when the user wants to dub a Bilibili video into English with this project, set up or troubleshoot the local backend/desktop bridge/extension, or modify the streaming dubbing pipeline and its tests.
+description: Install, operate, verify, or extend Bili English Dub — a local Bilibili English dubbing pipeline with local or OpenAI-compatible cloud ASR, translation, zero-shot voice cloning with Chatterbox Turbo, rolling block pre-generation, optional Demucs vocal/accompaniment separation, polyvoice speaker diarization, and synchronized playback through the official Windows desktop client or a Chrome MV3 extension. Use when the user wants to dub a Bilibili video into English with this project, configure ASR/subtitles/voice options, set up or troubleshoot the backend/desktop bridge/extension, or modify the streaming dubbing pipeline and its tests.
 ---
 
 # Bili English Dub
@@ -13,6 +13,8 @@ Turns a playing Bilibili video into **English speech + English subtitles** while
 - Chrome MV3 extension: same shared UI, backend fetched through the service worker and cached as `blob:` URLs.
 - Local FastAPI backend: public Bilibili audio stream → faster-whisper → translation → Chatterbox voice clone → timeline alignment → background mix → blocks + subtitles.
 - Long videos: **rolling pre-generation** (`stream=true`) publishes an audio block whenever it is ready; the player starts with the first block, keeps playing new blocks ahead, pauses automatically at `readyUntil` if it catches up, and resumes when a new block arrives.
+- Runtime settings (persisted in `runtime/settings.json`, API `GET/PUT /api/settings`, UI panel "设置"): ASR provider (`local` or `cloud`), OpenAI-compatible base URL/model/key/fallback, background mode (`side_channel`, `demucs`, `off`), `diarization_mode` (`off`/`auto`), subtitle visibility.
+- Optional enhancements: Demucs separates vocals/accompaniment; polyvoice diarization can assign per-speaker voice references and switch model conditionals per cue. Both are experimental and selected per job; defaults keep old behavior.
 
 This is **buffered pre-generation**, not word-level simultaneous interpretation. Do not promise zero startup latency or real-time speed on untested hardware.
 
@@ -51,6 +53,7 @@ In the panel:
 - Long videos: choose **「从当前进度看到结尾（边看边生成 · 推荐）」** or **「从片头滚动到结尾（边看边生成）」**, then generate. Starting a stream pauses the video; the first block auto-seeks to the start and plays when ready. `已预生成至 mm:ss` is the ready frontier.
 - Short test: 30 / 45 / 60 seconds from the beginning, or 45 seconds from the current position.
 - When `readyUntil` is reached, the core pauses the video, shows `等待下一段…` / buffer note, and auto-resumes when the next block is polled. `停止生成` cancels at the next cue/block boundary and keeps generated blocks. Navigating to another video cancels the old session.
+- In "设置": choose ASR provider/endpoint/model/key, background mode, speaker mode and subtitle visibility, then "保存设置" (applies to new jobs). "隐藏英文字幕 / 显示英文字幕" toggles the overlay immediately and persists; SRT remains downloadable.
 - Never set `video.muted = true`: the official client zeroes `video.volume`. Use the existing Web Audio `GainNode`; English volume is separate.
 
 For Chrome extension setup and API examples, see `references/operations.md`.
@@ -62,13 +65,15 @@ For Chrome extension setup and API examples, see `references/operations.md`.
 | FastAPI, job queue, cancellation | `backend/server.py`, `backend/jobs.py` |
 | Bilibili metadata/audio download | `backend/bili.py`, `backend/media.py` |
 | ASR / translation / TTS | `backend/transcribe.py`, `backend/translate.py`, `backend/tts.py` |
+| Settings / cloud ASR | `backend/settings.py`, `backend/asr.py`, `backend/server.py` (`/api/settings`) |
+| Optional separation / diarization | `backend/separate.py`, `backend/diarize.py`; multi-reference cache in `backend/tts.py` |
 | Short preview pipeline | `backend/pipeline.py` |
 | Rolling long-video session | `backend/streaming.py` |
 | Shared UI, playback, buffering | `extension/core.js`, `extension/core.css` |
 | Chrome MV3 adapter | `extension/content.js`, `extension/background.js` |
 | Desktop injection / adapter | `desktop/bridge.mjs`, `desktop/adapter.js` |
 | Setup, run, export, models | `scripts/*.ps1`, `scripts/download_models.py`, `scripts/export_demo.py` |
-| Tests / metrics | `tests/test_units.py`, `samples/stream-259-summary.json`, `samples/efficiency-bv1r119.json` |
+| Tests / metrics | `tests/test_units.py`, `samples/features-0.3.json`, `samples/stream-259-summary.json`, `samples/efficiency-bv1r119.json` |
 
 ## Invariants and guardrails
 
@@ -77,6 +82,11 @@ For Chrome extension setup and API examples, see `references/operations.md`.
 - Streaming defaults: first block target 22s (14–32s), later target 30s (18–45s), cut near the lowest-energy 50ms RMS frame. Blocks are contiguous; `result.readyUntil` is absolute video time. A worker only stops at cue/block boundaries when cancelled.
 - Preview result compatibility: a preview result has one `blocks[0]` and `audioUrl`; stream result grows `blocks[]`, `cues[]`, `readyUntil`. Old persisted preview jobs (no `blocks`) are adapted client-side.
 - TTS: `BILI_DUB_TTS=auto` prefers **Chatterbox Turbo**, falling back to Multilingual only if Turbo weights are missing or backend is explicitly `multilingual`. Turbo needs a reference >5s. One bad cue is split and retried; if it still fails it is skipped and counted (`failedSegments`) — it must not abort a whole long job.
+- Settings: `runtime/settings.json` is local and gitignored. `GET /api/settings` must never return `api_key` (only `api_key_set`). New non-empty `asr.api_key` overwrites the stored key; omitted/blank keeps it; `asr.clear_api_key=true` clears it. Saving unrelated settings must not persist an env-only key. Settings are read once at job start; changes apply to new jobs, not a running one.
+- Cloud ASR: OpenAI-compatible multipart `POST {base_url}/audio/transcriptions`, `response_format=verbose_json`, segments required. When `asr.fallback_to_local` is on, a cloud error falls back to local Whisper and sets `device=local-fallback`. Never log the API key. Verified only against a local mock, not a real cloud provider account.
+- Demucs (`background_mode=demucs`) uses `demucs-infer` + htdemucs (weights in `models/demucs`, cache_dir). In preview it separates the clip once; in streaming it separates each padded block window. Use vocals for ASR/reference and the drums+bass+other sum as the accompaniment bed. Model download/VRAM/time are larger than the default side-channel; default remains `side_channel`.
+- Diarization (`diarization_mode=auto`) uses `polyvoice` with the AHC clusterer and `models/polyvoice` cache; it is CPU-only and works on ≤1200s clips (longer falls back to single voice with a reason). Assign turns to cues by overlap; build concatenated references per speaker; Turbo needs a reference >5.0s (build threshold min_ref+0.1). Speakers without enough speech map to the primary speaker; if none qualify, fall back to the single-reference path. The diarization call itself must never fail the dubbing job.
+- TTS multi-reference cache: `prepare_reference(wav, key=..., meta=...)` stores `model.conds` + embedding; `use_reference(key)` swaps `model.conds` before each cue. Verified with a synthetic two-speaker clip and real Turbo, not yet on a real multi-speaker Bilibili episode. Subtitle hide affects only the overlay (not SRT or audio).
 - Keep subprocess calls / PowerShell scripts ASCII where possible (Windows PowerShell 5.1 without BOM misreads non-ASCII). The Chinese client process name is built with `[regex]::Unescape(...)`.
 - Public repository hygiene: models and runtime artifacts are ignored; `samples/` media/screenshots/raw transcripts are ignored. Do not remove that boundary when publishing.
 
@@ -87,7 +97,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Currently **20 unit tests** cover cookie header safety, glossary placeholder protection, TTS text splitting, streaming block-end choice, segment clipping, shared model reuse, and related helpers — no GPU needed.
+Currently **32 unit tests** cover settings/key masking and preservation, cloud ASR request parsing against a local mock with fallback, mix modes, speaker assignment/reference building, TTS conditional switching, cookie header safety, glossary protection, text splitting, block choice and segment clipping — no GPU needed. End-to-end evidence for 0.3.0 is in `samples/features-0.3.json`.
 
 For changes to streaming/playback, run a real streaming job (public video, e.g. `stream=true,start=0`) and verify in the extension or desktop page:
 
@@ -96,6 +106,8 @@ For changes to streaming/playback, run a real streaming job (public video, e.g. 
 3. Jump beyond `readyUntil`: video auto-pauses, buffer note visible, toolbar `等待下一段…`.
 4. When backend `readyUntil` covers the jump target: video resumes automatically, audio chunk URL switches, subtitle updates.
 5. Cancel: backend job becomes `cancelled`; UI shows `已停止生成` and `重新生成`; no later blocks are produced.
+
+For settings/features, also verify: UI "设置" saves and backend `/api/settings` reflects masked keys; provider `cloud` shows/hides endpoint fields; subtitle button hides/shows overlay and persists `subtitles.show`; `demucs` job result reports `backgroundMode=demucs`; diarization fallback is recorded in `result.diarization`/`speakers`.
 
 If testing the live desktop, remember that a user-paused video is intentionally not auto-played; use the play button (or a trusted click) if you need to check desktop playback. All reusable commands and expected results are in `references/operations.md`.
 

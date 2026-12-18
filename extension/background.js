@@ -139,6 +139,30 @@ async function handleMessage(message) {
       return { ok: false, backend, error: (err && err.message) || "停止任务失败" };
     }
   }
+  if (message.type === "BED_GET_SETTINGS") {
+    try {
+      const settings = await fetchJson(backend + "/api/settings", {}, 15000);
+      return { ok: true, backend, settings };
+    } catch (err) {
+      return { ok: false, backend, error: (err && err.message) || "读取设置失败" };
+    }
+  }
+  if (message.type === "BED_SAVE_SETTINGS") {
+    try {
+      const settings = await fetchJson(
+        backend + "/api/settings",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(message.payload || {}),
+        },
+        30000
+      );
+      return { ok: true, backend, settings };
+    } catch (err) {
+      return { ok: false, backend, error: (err && err.message) || "保存设置失败" };
+    }
+  }
   return { ok: false, error: "未知消息类型" };
 }
 

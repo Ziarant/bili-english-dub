@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from . import bili, config, media, transcribe, translate
+from . import asr as asr_provider, bili, config, diarize, media, separate, settings, transcribe, translate
 from .pipeline import PipelineError
 from .tts import TTSError, VoiceCloneEngine, get_shared_engine
 
@@ -218,6 +218,10 @@ def run_stream_session(
     if not bvid:
         raise PipelineError("没有找到 BV 号")
     page = int(request.get("page") or bili.page_from_url(request.get("url")) or 1)
+    job_settings = settings.load_settings()
+    job_asr = job_settings["asr"]
+    bg_mode = job_settings["background_mode"]
+    diar_mode = job_settings["diarization_mode"]
     progress("preparing", 2, "解析视频信息与音频流…")
     meta = bili.resolve_video(bvid, page, cookies, request.get("url"))
     video_duration = float(meta.get("duration") or 0.0)
@@ -264,6 +268,10 @@ def run_stream_session(
         "targetLanguage": "en",
         "voice": None,
         "background": None,
+        "backgroundMode": bg_mode,
+        "speakers": [],
+        "diarization": {"mode": diar_mode, "enabled": False},
+        "asrProvider": job_asr.get("provider"),
         "segments": 0,
         "failedSegments": 0,
         "timeStretchedSegments": 0,
@@ -306,10 +314,43 @@ def run_stream_session(
     meta_public["duration"] = round(clip_len, 3)
     log(f"整段音频就绪: {clip_len:.1f}s；开始按块预生成（首块目标约 {config.STREAM_FIRST_TARGET:.0f}s，之后约 {config.STREAM_TARGET:.0f}s）")
 
-    recognizer = transcribe.get_shared_recognizer(log=log)
+    speaker_info: dict = {"enabled": False, "num_speakers": 1, "turns": []}
+    if diar_mode == "auto":
+        progress(
+            "preparing", 7, "分析说话人（polyvoice）…",
+            result=result, meta=meta_public,
+        )
+        try:
+            speaker_info = diarize.diarize_file(source16k, log=log)
+            result["diarization"] = {
+                "mode": diar_mode,
+                **{
+                    key: speaker_info.get(key)
+                    for key in ("enabled", "num_speakers", "engine", "elapsed", "reason")
+                    if key in speaker_info
+                },
+            }
+        except Exception as exc:  # noqa: BLE001 - optional analysis must not fail the dub
+            log(f"说话人区分失败，回退单音色: {str(exc)[:220]}")
+            speaker_info = {
+                "enabled": False,
+                "num_speakers": 1,
+                "turns": [],
+                "error": str(exc)[:220],
+            }
+            result["diarization"] = {
+                "mode": diar_mode,
+                "enabled": False,
+                "error": str(exc)[:220],
+            }
+
     engine: VoiceCloneEngine | None = None
     reference_ready = False
     ref_abs_start = ref_abs_end = 0.0
+    use_multi = False
+    speaker_key_by_id: dict[int, str] = {}
+    speaker_summary: list[dict] = []
+    primary_speaker = 0
     sims: list[float] = []
     failed_count = 0
     total_stretch = 0
@@ -355,20 +396,46 @@ def run_stream_session(
             )
             log(f"[块 {block_index}] {label} ({block_len:.1f}s): 识别与翻译")
 
-            # --- ASR on a slightly padded window, then keep only this block's raw segments.
+            # --- ASR on a padded window. In Demucs mode separate this window first.
             pad = config.STREAM_CONTEXT_PAD
             analysis_start = max(0.0, cursor - pad)
             analysis_end = min(clip_len, block_end + pad)
-            analysis_data = _read_slice(
-                source16k, ASR_SR, analysis_start, analysis_end - analysis_start
-            )
-            analysis_wav = bdir / "analysis.wav"
-            media.write_wav(analysis_wav, analysis_data, ASR_SR)
-            asr = recognizer.transcribe(
+            accomp_window = None
+            if bg_mode == "demucs":
+                publish(
+                    result, "streaming",
+                    int(4 + 94 * cursor / clip_len),
+                    f"分离 {label} 的人声与伴奏（Demucs）…",
+                )
+                window_stereo = _read_slice(
+                    source24k, SR, analysis_start, analysis_end - analysis_start
+                )
+                if window_stereo.ndim != 2 or window_stereo.shape[1] < 2:
+                    mono_window = window_stereo.mean(axis=1) if window_stereo.ndim > 1 else window_stereo
+                    window_stereo = np.column_stack([mono_window, mono_window])
+                stems = separate.separate_stereo(window_stereo, SR, log=log)
+                vocals16 = separate.resample_mono(
+                    stems["vocals"].mean(axis=1), stems["sr"], ASR_SR
+                )
+                accomp_window = separate.resample_stereo(
+                    stems["accompaniment"], stems["sr"], SR
+                )
+                analysis_wav = bdir / "vocals_window16k.wav"
+                media.write_wav(analysis_wav, vocals16, ASR_SR)
+                window_voice_ref = analysis_wav
+            else:
+                analysis_data = _read_slice(
+                    source16k, ASR_SR, analysis_start, analysis_end - analysis_start
+                )
+                analysis_wav = bdir / "analysis.wav"
+                media.write_wav(analysis_wav, analysis_data, ASR_SR)
+                window_voice_ref = source16k
+            asr = asr_provider.transcribe_audio(
                 analysis_wav,
                 language=request.get("source_lang") or None,
                 log=log,
                 group=False,
+                config=job_asr,
             )
             offset = analysis_start - cursor
             raw_local: list[dict] = []
@@ -407,6 +474,8 @@ def run_stream_session(
             else:
                 local_cues = []
             log(f"[块 {block_index}] 语音段 {len(segments)} 个，可配音 {len(local_cues)} 句")
+            if diar_mode == "auto" and speaker_info.get("turns"):
+                diarize.assign_speakers(speaker_info["turns"], local_cues, offset=cursor)
 
             # --- Synthesize this block's cues. An engine load happens once per process.
             if local_cues and not should_cancel():
@@ -426,28 +495,137 @@ def run_stream_session(
                         "device": engine.device,
                         "referenceStart": None,
                         "referenceEnd": None,
+                        "referenceMode": "single",
+                        "speakers": 1,
                         "similarity": 0.0,
                     }
                 if not reference_ready:
-                    if engine.backend == "turbo" and clip_len < 5.6:
-                        raise PipelineError("剩余音频不足 6 秒，无法让 Turbo 建立音色参考")
-                    ref_wav = workdir / "reference.wav"
-                    ref_start, ref_end, ref_dur = _choose_reference(
-                        source16k, clip_len, cursor, local_cues, engine, ref_wav
-                    )
-                    engine.prepare_reference(ref_wav)
+                    min_ref = 5.3 if engine.backend == "turbo" else 2.5
+                    if (
+                        diar_mode == "auto"
+                        and speaker_info.get("enabled")
+                        and speaker_info.get("turns")
+                        and int(speaker_info.get("num_speakers") or 0) > 1
+                    ):
+                        totals = diarize.speaker_totals(speaker_info["turns"])
+                        ref_dir = workdir / "refs"
+                        ref_dir.mkdir(exist_ok=True)
+                        valid: dict[int, dict] = {}
+                        for sid in sorted(totals):
+                            built = diarize.build_reference(
+                                source16k,
+                                speaker_info["turns"],
+                                sid,
+                                ref_dir / f"speaker_{sid}.wav",
+                                min_duration=min_ref + 0.1,
+                            )
+                            if built is None:
+                                log(
+                                    f"说话人 S{sid} 的有效语音不足 {min_ref + 0.1:.1f}s，"
+                                    "将使用主说话人音色"
+                                )
+                                continue
+                            key = f"speaker:{sid}"
+                            engine.prepare_reference(built["path"], key=key, meta=built)
+                            valid[sid] = {"key": key, "info": built}
+                            speaker_key_by_id[sid] = key
+                        if valid:
+                            primary_speaker = max(
+                                valid, key=lambda sid: totals.get(sid, 0.0)
+                            )
+                            for sid in list(totals):
+                                speaker_key_by_id.setdefault(
+                                    sid, speaker_key_by_id[primary_speaker]
+                                )
+                            for cue in local_cues:
+                                sid = int(cue.get("speaker", primary_speaker))
+                                cue["speaker"] = sid if sid in valid else primary_speaker
+                            use_multi = True
+                            ref_abs_start = clip_start + float(
+                                valid[primary_speaker]["info"]["start"]
+                            )
+                            ref_abs_end = clip_start + float(
+                                valid[primary_speaker]["info"]["end"]
+                            )
+                            speaker_summary = [
+                                {
+                                    "speaker": sid,
+                                    "label": f"SPEAKER_{sid:02d}",
+                                    "referenceStart": round(
+                                        clip_start + float(info["info"]["start"]), 3
+                                    ),
+                                    "referenceEnd": round(
+                                        clip_start + float(info["info"]["end"]), 3
+                                    ),
+                                    "referenceSeconds": info["info"]["duration"],
+                                    "speechSeconds": round(totals.get(sid, 0.0), 2),
+                                    "cues": 0,
+                                }
+                                for sid, info in valid.items()
+                            ]
+                            result["speakers"] = speaker_summary
+                            result["voice"].update(
+                                referenceMode="multi-speaker",
+                                speakers=len(speaker_summary),
+                                referenceStart=round(ref_abs_start, 3),
+                                referenceEnd=round(ref_abs_end, 3),
+                                referenceDuration=round(
+                                    float(valid[primary_speaker]["info"]["duration"]), 3
+                                ),
+                            )
+                            engine.use_reference(speaker_key_by_id[primary_speaker])
+                            log(
+                                "多说话人音色: "
+                                + ", ".join(f"S{sid}" for sid in valid)
+                                + f"（主说话人 S{primary_speaker}）"
+                            )
+                        else:
+                            log("没有足够长的分说话人参考，回退单音色")
+                    if not use_multi:
+                        if engine.backend == "turbo" and clip_len < 5.6:
+                            raise PipelineError("剩余音频不足 6 秒，无法让 Turbo 建立音色参考")
+                        ref_wav = workdir / "reference.wav"
+                        if bg_mode == "demucs":
+                            window_len = analysis_end - analysis_start
+                            shift = cursor - analysis_start
+                            shifted = [
+                                {
+                                    "start": float(c["start"]) + shift,
+                                    "end": float(c["end"]) + shift,
+                                }
+                                for c in local_cues
+                            ]
+                            rs, re_, ref_dur = _choose_reference(
+                                analysis_wav,
+                                window_len,
+                                0.0,
+                                shifted,
+                                engine,
+                                ref_wav,
+                            )
+                            ref_abs_start = clip_start + analysis_start + rs
+                            ref_abs_end = clip_start + analysis_start + re_
+                        else:
+                            ref_start, ref_end, ref_dur = _choose_reference(
+                                source16k, clip_len, cursor, local_cues, engine, ref_wav
+                            )
+                            ref_abs_start = clip_start + ref_start
+                            ref_abs_end = clip_start + ref_end
+                        engine.prepare_reference(ref_wav, key="default")
+                        result["voice"].update(
+                            referenceStart=round(ref_abs_start, 3),
+                            referenceEnd=round(ref_abs_end, 3),
+                            referenceDuration=round(ref_dur, 3),
+                            referenceMode="single",
+                            speakers=1,
+                        )
+                        log(
+                            f"音色参考固定为 {_fmt_clock(ref_abs_start)}–{_fmt_clock(ref_abs_end)} "
+                            f"({ref_dur:.2f}s)，引擎 {engine.engine_name}/{engine.device}"
+                        )
+                        for cue in local_cues:
+                            cue.pop("speaker", None)
                     reference_ready = True
-                    ref_abs_start = clip_start + ref_start
-                    ref_abs_end = clip_start + ref_end
-                    result["voice"].update(
-                        referenceStart=round(ref_abs_start, 3),
-                        referenceEnd=round(ref_abs_end, 3),
-                        referenceDuration=round(ref_dur, 3),
-                    )
-                    log(
-                        f"音色参考固定为 {_fmt_clock(ref_abs_start)}–{_fmt_clock(ref_abs_end)} "
-                        f"({ref_dur:.2f}s)，引擎 {engine.engine_name}/{engine.device}"
-                    )
 
                 tts_dir = bdir / "tts"
                 tts_dir.mkdir(exist_ok=True)
@@ -458,6 +636,9 @@ def run_stream_session(
                     raw_wav = tts_dir / f"cue_{cue_index:03d}_raw.wav"
                     cue_t0 = time.time()
                     try:
+                        if use_multi:
+                            sid = int(cue.get("speaker", primary_speaker))
+                            engine.use_reference(speaker_key_by_id[sid])
                         arr = engine.speak_robust(
                             cue["text"], raw_wav, retries=1, log=log
                         )
@@ -509,12 +690,46 @@ def run_stream_session(
             else:
                 voice_track = np.zeros(int(round(block_len * SR)), dtype=np.float32)
                 aligned_cues = []
-            stereo = _read_slice(source24k, SR, cursor, block_len)
-            if stereo.ndim != 2 or stereo.shape[1] < 2:
-                stereo = np.column_stack([stereo, stereo]).astype(np.float32)
-            mixed, bg_used = media.mix_voice_and_background(voice_track, stereo, sr=SR)
-            if bg_used:
-                result["background"] = "side-channel"
+            if bg_mode == "demucs":
+                offset_samples = int(round((cursor - analysis_start) * SR))
+                block_samples = int(round(block_len * SR))
+                if accomp_window is None:
+                    stereo = np.zeros((block_samples, 2), dtype=np.float32)
+                else:
+                    stereo = accomp_window[offset_samples : offset_samples + block_samples]
+                    if len(stereo) < block_samples:
+                        stereo = np.vstack(
+                            [
+                                stereo,
+                                np.zeros(
+                                    (block_samples - len(stereo), 2), dtype=np.float32
+                                ),
+                            ]
+                        )
+                    stereo = np.asarray(stereo[:block_samples], dtype=np.float32)
+                mix_mode = "accompaniment"
+            elif bg_mode == "off":
+                stereo = np.zeros((int(round(block_len * SR)), 2), dtype=np.float32)
+                mix_mode = "off"
+            else:
+                stereo = _read_slice(source24k, SR, cursor, block_len)
+                if stereo.ndim != 2 or stereo.shape[1] < 2:
+                    mono_stereo = (
+                        stereo.mean(axis=1) if stereo.ndim > 1 else stereo
+                    )
+                    stereo = np.column_stack([mono_stereo, mono_stereo]).astype(np.float32)
+                mix_mode = "side_channel"
+            mixed, bg_used = media.mix_voice_and_background(
+                voice_track, stereo, sr=SR, mode=mix_mode
+            )
+            if mix_mode == "off":
+                result["background"] = "none"
+            elif bg_used:
+                result["background"] = (
+                    "demucs-accompaniment"
+                    if mix_mode == "accompaniment"
+                    else "side-channel"
+                )
             elif result.get("background") is None:
                 result["background"] = "none"
             audio_wav = bdir / "audio.wav"
@@ -524,14 +739,16 @@ def run_stream_session(
 
             absolute_block_start = round(clip_start + cursor, 3)
             absolute_block_end = round(clip_start + block_end, 3)
-            block_cues_abs = [
-                {
+            block_cues_abs = []
+            for cue in aligned_cues:
+                entry = {
                     "start": absolute_block_start + float(cue["start"]),
                     "end": min(absolute_block_end, absolute_block_start + float(cue["end"])),
                     "text": cue["text"],
                 }
-                for cue in aligned_cues
-            ]
+                if use_multi and "speaker" in cue:
+                    entry["speaker"] = int(cue["speaker"])
+                block_cues_abs.append(entry)
             for cue in block_cues_abs:
                 cue["start"] = round(cue["start"], 3)
                 cue["end"] = round(min(absolute_block_end, cue["end"]), 3)
@@ -554,6 +771,14 @@ def run_stream_session(
             if sims and result.get("voice"):
                 result["voice"]["similarity"] = round(float(np.mean(sims)), 4)
                 result["voice"]["samples"] = len(sims)
+            if use_multi and speaker_summary:
+                for entry in speaker_summary:
+                    entry["cues"] = sum(
+                        1
+                        for cue in result["cues"]
+                        if int(cue.get("speaker", -1)) == entry["speaker"]
+                    )
+                result["speakers"] = speaker_summary
             media.write_srt(workdir / "en.srt", result["cues"])
             (bdir / "block.json").write_text(
                 json.dumps(block_entry, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -581,6 +806,14 @@ def run_stream_session(
         if sims and result.get("voice"):
             result["voice"]["similarity"] = round(float(np.mean(sims)), 4)
             result["voice"]["samples"] = len(sims)
+        if use_multi and speaker_summary:
+            for entry in speaker_summary:
+                entry["cues"] = sum(
+                    1
+                    for cue in result["cues"]
+                    if int(cue.get("speaker", -1)) == entry["speaker"]
+                )
+            result["speakers"] = speaker_summary
         media.write_srt(workdir / "en.srt", result["cues"])
         (workdir / "result.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"

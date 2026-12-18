@@ -70,13 +70,35 @@ MODELS = {
             "vocabulary.json": 1068114,
         },
     },
+    "demucs": {
+        "dir": "demucs",
+        "repo": "",
+        "files": {"955717e8-8726e21a.th": 84141911},
+        "file_urls": {
+            "955717e8-8726e21a.th": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th"
+        },
+    },
+    "diarization": {
+        "dir": "polyvoice",
+        "repo": "",
+        "files": {
+            "powerset_int8.onnx": 1649256,
+            "resnet34_int8.onnx": 6765058,
+        },
+        "file_urls": {
+            "powerset_int8.onnx": "https://github.com/ekhodzitsky/polyvoice/releases/download/models-int8-v2/powerset_int8.onnx",
+            "resnet34_int8.onnx": "https://github.com/ekhodzitsky/polyvoice/releases/download/models-int8-v2/resnet34_int8.onnx",
+        },
+    },
 }
 SET_ALIASES = {
-    "all": ["turbo", "multilingual", "whisper"],
+    "all": ["turbo", "multilingual", "whisper", "demucs", "diarization"],
     "turbo": ["turbo"],
     "multilingual": ["multilingual"],
     "chatterbox": ["multilingual"],
     "whisper": ["whisper"],
+    "demucs": ["demucs"],
+    "diarization": ["diarization"],
 }
 SOURCE_TEMPLATES = {
     "modelscope": "https://www.modelscope.cn/models/{repo}/resolve/master/{file}",
@@ -322,7 +344,7 @@ def main() -> int:
                     else:
                         print(f"  ok      {dest.name} ({human(actual)})")
                 continue
-            url = SOURCE_TEMPLATES[args.source].format(
+            url = spec.get("file_urls", {}).get(filename) or SOURCE_TEMPLATES[args.source].format(
                 repo=spec["repo"], file=filename
             )
             try:

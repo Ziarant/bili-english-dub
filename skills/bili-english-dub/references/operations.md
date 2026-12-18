@@ -20,8 +20,8 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install "torch==2.6.0+cu126" "torchaudio==2.6.0+cu126" --index-url https://download.pytorch.org/whl/cu126
 
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe scripts\download_models.py          # all three model sets from ModelScope
-# or: --set turbo --set whisper (minimum); --check (verify only)
+.\.venv\Scripts\python.exe scripts\download_models.py          # all model sets (Chatterbox/Whisper + Demucs + polyvoice)
+# or: --set turbo --set whisper (minimum); --set demucs --set diarization (optional extras); --check (verify only)
 
 .\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 .\.venv\Scripts\python.exe .\skills\bili-english-dub\scripts\check_env.py
@@ -34,8 +34,10 @@ Model directories and roles:
 - `models/chatterbox-turbo` — ResembleAI/chatterbox-turbo, ~2.9GB; default fast English engine.
 - `models/chatterbox` — ResembleAI/chatterbox, ~3.2GB; optional Multilingual fallback (`BILI_DUB_TTS=multilingual`), better timbre in the earlier 45s test but slower.
 - `models/faster-whisper-turbo` — faster-whisper large-v3-turbo (~1.55GB), ASR.
+- `models/demucs` — htdemucs weight (~84MB, `demucs-infer 4.4.0`), optional vocal/accompaniment separation.
+- `models/polyvoice` — two ONNX weights (~8.4MB, `polyvoice 1.0.0`), optional speaker diarization (CPU).
 
-Model location overrides: `BILI_DUB_TURBO_DIR`, `BILI_DUB_CHATTERBOX_DIR`, `BILI_DUB_WHISPER_DIR`.
+Model location overrides: `BILI_DUB_TURBO_DIR`, `BILI_DUB_CHATTERBOX_DIR`, `BILI_DUB_WHISPER_DIR`, `BILI_DUB_DEMUCS_DIR`, `BILI_DUB_POLYVOICE_DIR`.
 
 ## Run
 
@@ -70,13 +72,26 @@ Logs: `runtime/logs/launcher.log`, `backend.out.log`, `backend.err.log`, `bridge
 
 - Stream ranges (long videos): 「从当前进度看到结尾（边看边生成 · 推荐）」/「从片头滚动到结尾（边看边生成）」→ 「生成英语配音」. Video pauses while preparing; first block auto-starts playback (if the video was playing when generation began), then blocks are generated ahead. Toolbar shows `已预生成至 mm:ss`. If it catches up: auto-pause + note; next block auto-resumes.
 - Preview ranges: 30 / 45 / 60 seconds, or 45 seconds from current time; generate finishes once before playback switches.
-- Buttons: 停止生成 (active stream), 还原原声 / 启用英语配音, 静音英语 / 恢复英语音量, SRT 字幕. Leaving the video cancels an active server session.
+- Buttons: 停止生成 (active stream), 还原原声 / 启用英语配音, 静音英语 / 恢复英语音量, 隐藏英文字幕 / 显示英文字幕, SRT 字幕. Subtitle visibility persists via `/api/settings`; SRT stays downloadable.
 - Range selection persists in `localStorage` under `biliEnDub:range`. Legacy `full` is migrated to `stream_full`.
+
+Expand "设置" (bottom of the panel) to choose the following and click "保存设置"; changes apply to new jobs only:
+
+| Setting | API field | Values / notes |
+|---|---|---|
+| 语音识别 | `asr.provider` | `local` (faster-whisper) or `cloud` (OpenAI-compatible endpoint). Cloud also needs `base_url`, `model`, optional `api_key`, `fallback_to_local`, `timeout_seconds`. Base URL may be `https://host/v1` or a full `/audio/transcriptions` endpoint. |
+| 背景音 | `background_mode` | `side_channel` (default fast), `demucs` (neural vocals/accompaniment, slower/GPU), `off` |
+| 说话人区分 | `diarization_mode` | `off` (default) or `auto` (polyvoice, experimental, ≤1200s) |
+| 显示英语字幕 | `subtitles.show` | Overlay visibility only |
+
+The GET response omits `api_key` and reports `api_key_set`; `capabilities` reports whether Demucs/polyvoice modules and weights are present. API keys live in `runtime/settings.json` in plaintext on the local machine; never share or commit the file.
 
 ## HTTP API (localhost)
 
 ```http
 GET  /health
+GET  /api/settings                  # masked settings + capabilities
+PUT  /api/settings                  # partial update; api_key: "..." sets, clear_api_key: true clears
 POST /api/jobs                      # preview: {"bvid":"BV...","start":0,"duration":45}
 POST /api/jobs                      # rolling: {"bvid":"BV...","start":0,"stream":true}
 POST /api/jobs/{id}/cancel
@@ -99,7 +114,7 @@ Invoke-RestMethod "http://127.0.0.1:8766/api/jobs/$($job.id)" | ConvertTo-Json -
 
 For private/login-only videos, the UI sends Bilibili cookies from the desktop adapter or extension `chrome.cookies`; API callers may supply `cookies` (array of name/value/domain objects). Cookies are not written to job JSON.
 
-Result fields: preview → `audioUrl`, `cues`, `voice`, one `blocks` entry; stream → growing `blocks`, `cues`, `readyUntil`, `segments`, `failedSegments`, `ttsDevice`, `asrDevice`, `voice.engine`, completion fields. A stream result is usable before status `done`. See `architecture.md`.
+Result fields: preview → `audioUrl`, `cues`, `voice`, one `blocks` entry; stream → growing `blocks`, `cues`, `readyUntil`, `segments`, `failedSegments`, `ttsDevice`, `asrDevice`, `voice.engine`, completion fields. Newer results also include `backgroundMode`, `background` (`side-channel` / `demucs-accompaniment` / `none`), `asrProvider`, `diarization` and `speakers`; multi-speaker `cues[]` include integer `speaker` ids and `speakers[]` carry `label` like `SPEAKER_00`. A stream result is usable before status `done`. See `architecture.md`.
 
 ## Environment variables (selected)
 
@@ -118,6 +133,10 @@ Result fields: preview → `audioUrl`, `cues`, `voice`, one `blocks` entry; stre
 | `BILI_DUB_STREAM_CONTEXT_PAD` | `1.2` | ASR context padding at block edges |
 | `BILI_DUB_STREAM_CHUNK_BITRATE` | `96k` | AAC block bitrate |
 | `BILI_DUB_TURBO_DIR` / `_CHATTERBOX_DIR` / `_WHISPER_DIR` | repo `models/*` | Model locations |
+| `BILI_DUB_DEMUCS_DIR` / `BILI_DUB_POLYVOICE_DIR` | repo `models/demucs` / `models/polyvoice` | Optional separation / diarization model cache |
+| `BILI_DUB_SETTINGS_FILE` | `runtime/settings.json` | Settings persistence location |
+| `BILI_DUB_ASR_PROVIDER` / `BILI_DUB_ASR_BASE_URL` / `BILI_DUB_ASR_MODEL` / `BILI_DUB_ASR_API_KEY` | `local` / empty / `whisper-1` / empty | ASR defaults when not overridden by the saved settings file |
+| `BILI_DUB_BACKGROUND_MODE` / `BILI_DUB_DIARIZATION_MODE` | `side_channel` / `off` | Background and diarization defaults |
 | `BILI_DUB_PORT` | `8766` | Backend port; launchers/extension default to 8766 — sync them if changed |
 
 `BILI_DUB_PORT` is not fully auto-propagated in the bundled scripts/extension popup; keep 8766 unless you update `scripts/start-backend.ps1`, bridge env, popup default, and desktop config.
@@ -128,7 +147,7 @@ Result fields: preview → `audioUrl`, `cues`, `voice`, one `blocks` entry; stre
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-20 offline unit tests pass. Full end-to-end needs models and (for realistic speed) CUDA. Recorded results are in `samples/`; the 0.2.0 rolling test covered 90s and 259s in Playwright Chromium (auto-start, jump-beyond → buffer pause → auto-resume, cancel), plus a desktop-client rolling-state check. In 0.2.1, a prewarmed backend processed the first 120s of a 755s video in 88.5s (first block 16.5s; block RTF 0.69–0.76, see `samples/efficiency-bv1r119.json`). A user-paused video in the desktop client is not auto-played; don't interpret that as a failed stream.
+32 offline unit tests pass. Full end-to-end needs models and (for realistic speed) CUDA. Recorded results are in `samples/`; the 0.2.0 rolling test covered 90s and 259s in Playwright Chromium (auto-start, jump-beyond → buffer pause → auto-resume, cancel), plus a desktop-client rolling-state check. In 0.2.1, a prewarmed backend processed the first 120s of a 755s video in 88.5s (first block 16.5s; block RTF 0.69–0.76, see `samples/efficiency-bv1r119.json`). 0.3.0 evidence is in `samples/features-0.3.json`: cloud ASR mock preview (3 cues, ~13s, `asrDevice=cloud`), Demucs preview (20s audio, 2.2s separation) and 35s Demucs+diarization stream (2 blocks/7 cues, 25.8s), polyvoice single-speaker fallback (0.72s) and synthetic two-speaker real Turbo reference switching (9.5s refs; TTS 1.9s/2.38s, similarity 0.869/0.859), plus extension settings/subtitle UI checks. A user-paused video in the desktop client is not auto-played; don't interpret that as a failed stream.
 
 To test safely while a user instance is running, launch a second backend with a different `BILI_DUB_PORT`/`BILI_DUB_RUNTIME_DIR` and point a Playwright Chromium extension test at it; do not restart their Bilibili client or kill their jobs.
 
@@ -147,9 +166,13 @@ To test safely while a user instance is running, launch a second backend with a 
 | Playback pauses with `等待下一段…` | Backend hasn't published a block covering current time yet. It auto-resumes on a later poll; if job status is cancelled/error, regenerate. Check backend job `status`, `result.readyUntil`, and logs. |
 | Chinese subtitles remain over video | The source video has burned-in subtitles; this tool overlays English text and cannot remove burned-in pixels without video rendering. |
 | Translation quality / truncation | Default is unofficial Edge free endpoint; use `BILI_DUB_TRANSLATOR=llm` + `BILI_DUB_LLM_*`, glossary, or shorter ranges. Extreme fast speech can hit 1.5x atempo and trim tail. |
+| Demucs / polyvoice options disabled or "不可用" | Install the exact requirements (`demucs-infer==4.4.0`, `polyvoice==1.0.0`), then run `scripts/download_models.py --set demucs --set diarization` or `scripts/download_models.py`; check `/api/settings` capabilities and `/health.models`. |
+| Cloud ASR fails but job continues | `fallback_to_local=true` logs "云端 ASR 不可用，回退本地 Whisper" and sets `asrDevice=local-fallback`; if `false` the job errors. Verify endpoint path `/audio/transcriptions`, model name, key, and that the provider returns `verbose_json` `segments`. Never log/paste the key. |
+| Diarization shows 1 speaker / ignores a voice | Expected fallback if the clusterer finds one speaker, clip >1200s, or a speaker has less than ~5.4s of speech for a Turbo reference. Over-segmentation can also occur; treat multi-speaker as experimental. |
+| Subtitle hidden but still present | "隐藏英文字幕" only hides the English overlay. Burned-in subtitles remain in video pixels, and the SRT endpoint is intentionally still available. Check `subtitles.show` via `/api/settings` or refresh the page to load saved settings. |
 
 ## Publishing hygiene
 
-- `.gitignore` ignores `.venv/`, `.tools/`, `.research/`, `models/`, `runtime*/`, `*.lnk`, logs, env files, and most of `samples/` (only sanitized aggregate metrics whitelisted).
+- `.gitignore` ignores `.venv/`, `.tools/`, `.research/`, `models/`, `runtime*/` (including `runtime/settings.json`, which may hold a cloud API key), `*.lnk`, logs, env files, and most of `samples/` (only sanitized aggregate metrics whitelisted).
 - Do not print or commit credentials. GitHub account in this workspace was `Ziarant`; publish only sanitized files. Do not add sample media/screenshots containing Bilibili video frames or raw subtitles — the source video may be unauthorized for redistribution.
 - README should be usable without local-only files. The public `samples/stream-259-summary.json` contains timings/aggregate metrics and block boundaries, not cue text or audio.

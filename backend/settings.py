@@ -1,0 +1,206 @@
+"""Runtime-editable settings persisted in runtime/settings.json."""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+import threading
+from pathlib import Path
+
+from . import config
+
+
+_LOCK = threading.RLock()
+ASR_PROVIDERS = ("local", "cloud")
+BACKGROUND_MODES = ("off", "side_channel", "demucs")
+DIARIZATION_MODES = ("off", "auto")
+
+
+def _as_bool(value, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return default
+
+
+def _module_installed(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:
+        return False
+
+
+def capabilities() -> dict:
+    demucs_module = _module_installed("demucs_infer")
+    polyvoice_module = _module_installed("polyvoice")
+    demucs_weights = (config.DEMUCS_DIR / "955717e8-8726e21a.th").exists()
+    polyvoice_weights = all(
+        (config.POLYVOICE_DIR / name).exists()
+        for name in ("powerset_int8.onnx", "resnet34_int8.onnx")
+    )
+    return {
+        "asrProviders": list(ASR_PROVIDERS),
+        "backgroundModes": list(BACKGROUND_MODES),
+        "diarizationModes": list(DIARIZATION_MODES),
+        "demucs": demucs_module and demucs_weights,
+        "demucsModule": demucs_module,
+        "demucsWeights": demucs_weights,
+        "polyvoice": polyvoice_module and polyvoice_weights,
+        "polyvoiceModule": polyvoice_module,
+        "polyvoiceWeights": polyvoice_weights,
+    }
+
+
+def defaults() -> dict:
+    env = os.environ
+    background = env.get("BILI_DUB_BACKGROUND_MODE", "side_channel").strip().lower()
+    if background not in BACKGROUND_MODES:
+        background = "side_channel"
+    diarization = env.get("BILI_DUB_DIARIZATION_MODE", "off").strip().lower()
+    if diarization not in DIARIZATION_MODES:
+        diarization = "off"
+    provider = env.get("BILI_DUB_ASR_PROVIDER", "local").strip().lower()
+    if provider not in ASR_PROVIDERS:
+        provider = "local"
+    return {
+        "version": 1,
+        "asr": {
+            "provider": provider,
+            "base_url": env.get("BILI_DUB_ASR_BASE_URL", "").strip(),
+            "model": env.get("BILI_DUB_ASR_MODEL", "whisper-1").strip() or "whisper-1",
+            "api_key": env.get("BILI_DUB_ASR_API_KEY", "").strip(),
+            "fallback_to_local": True,
+            "timeout_seconds": 120,
+        },
+        "background_mode": background,
+        "diarization_mode": diarization,
+        "subtitles": {"show": True},
+    }
+
+
+def _merge_known(raw, base: dict) -> dict:
+    result = copy.deepcopy(base)
+    if not isinstance(raw, dict):
+        return result
+    raw_asr = raw.get("asr") if isinstance(raw.get("asr"), dict) else {}
+    asr = result["asr"]
+    provider = str(raw_asr.get("provider", asr["provider"])).strip().lower()
+    asr["provider"] = provider if provider in ASR_PROVIDERS else asr["provider"]
+    if "base_url" in raw_asr:
+        asr["base_url"] = str(raw_asr.get("base_url") or "").strip()
+    if "model" in raw_asr:
+        asr["model"] = str(raw_asr.get("model") or "").strip()
+    if "api_key" in raw_asr and isinstance(raw_asr.get("api_key"), str):
+        asr["api_key"] = raw_asr["api_key"].strip()
+    if "fallback_to_local" in raw_asr:
+        asr["fallback_to_local"] = _as_bool(raw_asr["fallback_to_local"], True)
+    if "timeout_seconds" in raw_asr:
+        try:
+            asr["timeout_seconds"] = max(10, min(600, int(raw_asr["timeout_seconds"])))
+        except (TypeError, ValueError):
+            pass
+    background = str(raw.get("background_mode", result["background_mode"])).strip().lower()
+    if background in BACKGROUND_MODES:
+        result["background_mode"] = background
+    diarization = str(raw.get("diarization_mode", result["diarization_mode"])).strip().lower()
+    if diarization in DIARIZATION_MODES:
+        result["diarization_mode"] = diarization
+    if isinstance(raw.get("subtitles"), dict) and "show" in raw["subtitles"]:
+        result["subtitles"]["show"] = _as_bool(raw["subtitles"]["show"], True)
+    return result
+
+
+def load_settings() -> dict:
+    with _LOCK:
+        base = defaults()
+        path = Path(config.SETTINGS_FILE)
+        if path.exists():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                return _merge_known(raw, base)
+            except Exception:
+                pass
+        return base
+
+
+def public_settings() -> dict:
+    with _LOCK:
+        data = load_settings()
+        secret = data["asr"].pop("api_key", "")
+        data["asr"]["api_key_set"] = bool(secret)
+        data["capabilities"] = capabilities()
+        return data
+
+
+def asr_config() -> dict:
+    return copy.deepcopy(load_settings()["asr"])
+
+
+def update_settings(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("设置必须是 JSON 对象")
+    with _LOCK:
+        current = load_settings()
+        raw_asr = payload.get("asr") if isinstance(payload.get("asr"), dict) else None
+        stored_key = ""
+        stored_path = Path(config.SETTINGS_FILE)
+        if stored_path.exists():
+            try:
+                stored_raw = json.loads(stored_path.read_text(encoding="utf-8"))
+                stored_key = str((stored_raw.get("asr") or {}).get("api_key") or "").strip()
+            except Exception:
+                stored_key = ""
+        merged_input = copy.deepcopy(payload)
+        if raw_asr is not None:
+            asr_patch = {}
+            for key in ("provider", "base_url", "model", "fallback_to_local", "timeout_seconds"):
+                if key in raw_asr:
+                    asr_patch[key] = raw_asr[key]
+            # API keys: omitted/blank keeps the existing saved key.
+            if raw_asr.get("clear_api_key"):
+                asr_patch["api_key"] = ""
+            elif isinstance(raw_asr.get("api_key"), str) and raw_asr["api_key"].strip():
+                asr_patch["api_key"] = raw_asr["api_key"].strip()
+            merged_input["asr"] = asr_patch
+        candidate = _merge_known(merged_input, current)
+        # Keep the key that was actually stored in the file; only replace it
+        # when the user supplied a new non-empty key or asked to clear it.
+        explicit_key = ""
+        explicit_key_change = False
+        if raw_asr is not None:
+            if raw_asr.get("clear_api_key"):
+                explicit_key_change = True
+            elif isinstance(raw_asr.get("api_key"), str) and raw_asr["api_key"].strip():
+                explicit_key = raw_asr["api_key"].strip()
+                explicit_key_change = True
+        if explicit_key_change:
+            candidate["asr"]["api_key"] = explicit_key
+        elif stored_key:
+            candidate["asr"]["api_key"] = stored_key
+        else:
+            # No file-stored key: leave the field absent so an environment
+            # key can still act as the default without being persisted.
+            candidate["asr"].pop("api_key", None)
+        asr = candidate["asr"]
+        provider = asr["provider"]
+        if provider == "cloud":
+            url = str(asr.get("base_url") or "").strip()
+            if not (url.startswith("https://") or url.startswith("http://")):
+                raise ValueError("云端 ASR 需要 http(s) 的 Base URL，例如 https://api.openai.com/v1")
+            if not str(asr.get("model") or "").strip():
+                raise ValueError("云端 ASR 需要填写模型名")
+        caps = capabilities()
+        if candidate["background_mode"] == "demucs" and not caps["demucs"]:
+            raise ValueError("Demucs 不可用：请安装 demucs-infer 并运行 scripts/download_models.py --set demucs")
+        if candidate["diarization_mode"] == "auto" and not caps["polyvoice"]:
+            raise ValueError("说话人区分不可用：请安装 polyvoice 并运行 scripts/download_models.py --set diarization")
+        config.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = config.SETTINGS_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(candidate, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(config.SETTINGS_FILE)
+        return public_settings()

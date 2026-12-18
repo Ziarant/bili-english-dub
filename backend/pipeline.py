@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from . import bili, config, media, transcribe, translate
+from . import asr as asr_provider, bili, config, diarize, media, separate, settings, translate
 from .tts import VoiceCloneEngine, get_shared_engine
 
 
@@ -78,6 +78,10 @@ def run_pipeline(
     if not bvid:
         raise PipelineError("没有找到 BV 号")
     page = int(request.get("page") or bili.page_from_url(request.get("url")) or 1)
+    job_settings = settings.load_settings()
+    job_asr = job_settings["asr"]
+    bg_mode = job_settings["background_mode"]
+    diar_mode = job_settings["diarization_mode"]
 
     step("resolving", 3, "解析视频信息与音频流…")
     meta = bili.resolve_video(bvid, page, cookies, request.get("url"))
@@ -136,8 +140,29 @@ def run_pipeline(
     public_meta["duration"] = round(clip_len, 3)
     progress("decoding", 19, "原声音频已就绪", meta=public_meta)
 
+    asr_source = source16k
+    background_source = source24k
+    mix_mode = "off" if bg_mode == "off" else "side_channel"
+    if bg_mode == "demucs":
+        step("decoding", 20, "用 Demucs 分离人声与伴奏…")
+        source_stereo, _ = sf.read(str(source24k), dtype="float32", always_2d=True)
+        stems = separate.separate_stereo(source_stereo, SR, log=log)
+        sep_dir = workdir / "separated"
+        sep_dir.mkdir(exist_ok=True)
+        vocals16 = separate.resample_mono(
+            stems["vocals"].mean(axis=1), stems["sr"], 16000
+        )
+        accompaniment = separate.resample_stereo(stems["accompaniment"], stems["sr"], SR)
+        asr_source = sep_dir / "vocals16k.wav"
+        background_source = sep_dir / "accompaniment24k.wav"
+        sf.write(str(asr_source), vocals16.astype(np.float32), 16000, subtype="PCM_16")
+        sf.write(
+            str(background_source), accompaniment.astype(np.float32), SR, subtype="PCM_16"
+        )
+        mix_mode = "accompaniment"
+        progress("decoding", 21, "人声与伴奏已分离", meta=public_meta)
+
     step("transcribing", 23, "识别原声语音并切分字幕…")
-    recognizer = transcribe.get_shared_recognizer(log=log)
 
     def asr_progress(fraction: float):
         progress(
@@ -146,11 +171,12 @@ def run_pipeline(
             "识别原声语音并切分字幕…",
         )
 
-    asr = recognizer.transcribe(
-        source16k,
+    asr = asr_provider.transcribe_audio(
+        asr_source,
         language=request.get("source_lang") or None,
         progress=asr_progress,
         log=log,
+        config=job_asr,
     )
     segments = asr["segments"]
     if not segments:
@@ -205,23 +231,105 @@ def run_pipeline(
         json.dumps(segments, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
+    speaker_info: dict = {"enabled": False, "num_speakers": 1, "turns": []}
+    use_multi = False
+    if diar_mode == "auto":
+        try:
+            speaker_info = diarize.diarize_file(asr_source, log=log)
+            if speaker_info.get("enabled") and speaker_info.get("turns"):
+                diarize.assign_speakers(speaker_info["turns"], segments)
+                use_multi = int(speaker_info.get("num_speakers") or 0) > 1
+        except Exception as exc:  # noqa: BLE001 - optional analysis must not fail the dub
+            log(f"说话人区分失败，回退单音色: {str(exc)[:220]}")
+            speaker_info = {
+                "enabled": False,
+                "num_speakers": 1,
+                "turns": [],
+                "error": str(exc)[:220],
+            }
+
     step("synthesizing", 54, "加载声音克隆模型…")
     engine = tts_engine or get_shared_engine()
     engine.log = log
     engine.load()
     min_ref = 5.3 if engine.backend == "turbo" else 2.5
-    ref_start, ref_end, ref_dur, ref_kind = _choose_reference(
-        segments, clip_len, min_single=min_ref
-    )
-    ref_wav = workdir / "reference.wav"
-    media.extract_audio(
-        source16k, ref_wav, sr=16000, channels=1,
-        start=ref_start, duration=ref_dur,
-    )
-    log(
-        f"音色参考: 片段 {ref_start:.2f}-{ref_end:.2f}s ({ref_kind}, {ref_dur:.2f}s)"
-    )
-    engine.prepare_reference(ref_wav)
+    ref_dir = workdir / "refs"
+    ref_dir.mkdir(exist_ok=True)
+    speaker_key_by_id: dict[int, str] = {}
+    speaker_summary: list[dict] = []
+    primary_speaker = 0
+    ref_start = ref_end = 0.0
+    reference_mode = "single"
+    if use_multi:
+        totals = diarize.speaker_totals(speaker_info["turns"])
+        primary_hint = diarize.primary_speaker(speaker_info["turns"])
+        valid: dict[int, dict] = {}
+        for sid in sorted(totals):
+            built = diarize.build_reference(
+                asr_source,
+                speaker_info["turns"],
+                sid,
+                ref_dir / f"speaker_{sid}.wav",
+                min_duration=min_ref + 0.1,
+            )
+            if built is None:
+                log(
+                    f"说话人 S{sid} 的有效语音不足 {min_ref + 0.1:.1f}s，"
+                    f"将使用主说话人音色"
+                )
+                continue
+            key = f"speaker:{sid}"
+            engine.prepare_reference(built["path"], key=key, meta=built)
+            valid[sid] = {"key": key, "info": built}
+            speaker_key_by_id[sid] = key
+        if valid:
+            primary_speaker = max(valid, key=lambda sid: totals.get(sid, 0.0))
+            for sid in list(totals):
+                speaker_key_by_id.setdefault(sid, speaker_key_by_id[primary_speaker])
+            for seg in segments:
+                sid = int(seg.get("speaker", primary_speaker))
+                seg["speaker"] = sid if sid in valid else primary_speaker
+            ref_start = float(valid[primary_speaker]["info"]["start"])
+            ref_end = float(valid[primary_speaker]["info"]["end"])
+            reference_mode = "multi"
+            speaker_summary = [
+                {
+                    "speaker": sid,
+                    "label": f"SPEAKER_{sid:02d}",
+                    "referenceStart": round(clip_start + float(info["info"]["start"]), 3),
+                    "referenceEnd": round(clip_start + float(info["info"]["end"]), 3),
+                    "referenceSeconds": info["info"]["duration"],
+                    "speechSeconds": round(totals.get(sid, 0.0), 2),
+                    "cues": sum(
+                        1 for seg in segments if int(seg.get("speaker", -1)) == sid
+                    ),
+                }
+                for sid, info in valid.items()
+            ]
+            engine.use_reference(speaker_key_by_id[primary_speaker])
+            log(
+                "多说话人音色: "
+                + ", ".join(f"S{sid}" for sid in valid)
+                + f"（主说话人 S{primary_speaker}）"
+            )
+        else:
+            log("没有足够长的分说话人参考，回退单音色")
+            use_multi = False
+    if reference_mode == "single":
+        ref_start, ref_end, ref_dur, ref_kind = _choose_reference(
+            segments, clip_len, min_single=min_ref
+        )
+        ref_wav = workdir / "reference.wav"
+        media.extract_audio(
+            asr_source, ref_wav, sr=16000, channels=1,
+            start=ref_start, duration=ref_dur,
+        )
+        log(
+            f"音色参考: 片段 {ref_start:.2f}-{ref_end:.2f}s ({ref_kind}, {ref_dur:.2f}s)"
+        )
+        engine.prepare_reference(ref_wav, key="default", meta={"start": ref_start, "end": ref_end})
+        for seg in segments:
+            seg.pop("speaker", None)
     progress(
         "synthesizing",
         57,
@@ -238,6 +346,9 @@ def run_pipeline(
         seg["order"] = index
         raw_wav = tts_dir / f"seg_{index:04d}_raw.wav"
         try:
+            if use_multi:
+                sid = int(seg.get("speaker", primary_speaker))
+                engine.use_reference(speaker_key_by_id[sid])
             engine.speak_robust(seg["translation"], raw_wav, retries=1, log=log)
         except Exception as exc:  # noqa: BLE001 - one bad cue must not kill the job
             failed_count += 1
@@ -263,6 +374,14 @@ def run_pipeline(
     segments = synth_segments
     if not segments:
         raise PipelineError("所有片段均语音合成失败，请换一个视频片段重试")
+    if speaker_summary:
+        for entry in speaker_summary:
+            kept = [
+                seg for seg in segments if int(seg.get("speaker", -1)) == entry["speaker"]
+            ]
+            entry["cues"] = len(kept)
+            values = [float(seg.get("voice_similarity") or 0.0) for seg in kept]
+            entry["voiceSimilarity"] = round(float(np.mean(values)), 4) if values else 0.0
 
     step("mixing", 88, "对齐时间轴并混合英语音轨…")
     n_samples = int(round(clip_len * SR))
@@ -313,13 +432,14 @@ def run_pipeline(
             voice_track[offset : offset + write_n] += fitted[:write_n]
         seg["tts_final_duration"] = round(write_n / SR, 3)
         seg["aligned_end"] = round(seg_start + write_n / SR, 3)
-        cues.append(
-            {
-                "start": round(clip_start + seg_start, 3),
-                "end": round(clip_start + seg_end, 3),
-                "text": seg["translation"],
-            }
-        )
+        cue = {
+            "start": round(clip_start + seg_start, 3),
+            "end": round(clip_start + seg_end, 3),
+            "text": seg["translation"],
+        }
+        if reference_mode == "multi" and "speaker" in seg:
+            cue["speaker"] = int(seg["speaker"])
+        cues.append(cue)
     # Avoid clipping in the voice-only track before mixing background.
     peak = float(np.max(np.abs(voice_track))) if voice_track.size else 0.0
     if peak > 0.98:
@@ -329,14 +449,22 @@ def run_pipeline(
     )
 
     step("mixing", 93, "混合原背景层并导出音轨…")
-    stereo, _ = sf.read(str(source24k), dtype="float32", always_2d=True)
-    mixed, bg_used = media.mix_voice_and_background(voice_track, stereo, sr=SR)
+    stereo, _ = sf.read(str(background_source), dtype="float32", always_2d=True)
+    mixed, bg_used = media.mix_voice_and_background(
+        voice_track, stereo, sr=SR, mode=mix_mode
+    )
     dub_wav = workdir / "dub.wav"
     sf.write(str(dub_wav), mixed, SR, subtype="PCM_16")
     media.encode_m4a(dub_wav, workdir / "dub.m4a", bitrate="160k")
     media.write_srt(workdir / "en.srt", cues)
 
     mean_sim = float(np.mean(sims)) if sims else 0.0
+    if mix_mode == "off" or not bg_used:
+        background_label = "none"
+    elif mix_mode == "accompaniment":
+        background_label = "demucs-accompaniment"
+    else:
+        background_label = "side-channel"
     result = {
         "audioUrl": f"/api/jobs/{job_id}/audio",
         "subtitleUrl": f"/api/jobs/{job_id}/subtitles",
@@ -362,9 +490,23 @@ def run_pipeline(
             "device": engine.device,
             "referenceStart": round(clip_start + ref_start, 3),
             "referenceEnd": round(clip_start + ref_end, 3),
+            "referenceMode": reference_mode,
+            "speakers": len(speaker_summary) if speaker_summary else 1,
             "similarity": round(mean_sim, 4),
         },
-        "background": "side-channel" if bg_used else "none",
+        "speakers": speaker_summary,
+        "diarization": {
+            # Persist only public summary fields, never turns for very long jobs.
+            "mode": diar_mode,
+            **{
+                key: speaker_info.get(key)
+                for key in ("enabled", "num_speakers", "engine", "elapsed", "reason")
+                if key in speaker_info
+            },
+        },
+        "background": background_label,
+        "backgroundMode": bg_mode,
+        "asrProvider": job_asr.get("provider"),
         "segments": len(segments),
         "failedSegments": failed_count,
         "timeStretchedSegments": stretch_count,
@@ -376,7 +518,7 @@ def run_pipeline(
     )
     log(
         f"完成: {len(cues)} 条字幕, 音轨 {clip_len:.2f}s, "
-        f"音色相似度 {mean_sim:.3f}, 背景层={'side-channel' if bg_used else 'none'}"
+        f"音色相似度 {mean_sim:.3f}, 背景层={background_label}"
     )
     progress("done", 100, "英语配音与英文字幕已生成", result=result)
     return result

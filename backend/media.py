@@ -193,6 +193,7 @@ def mix_voice_and_background(
     sr: int = 24000,
     background_gain: float = config.BACKGROUND_GAIN,
     voice_gain: float = config.VOICE_GAIN,
+    mode: str = "side_channel",
 ) -> tuple[np.ndarray, bool]:
     """Mix the cloned voice with a lightweight center-vocal-suppressed background.
 
@@ -201,7 +202,10 @@ def mix_voice_and_background(
     bed. It is not a neural source separation and is skipped for mono audio.
     """
     voice = np.asarray(voice, dtype=np.float32).reshape(-1)
-    if stereo_source.ndim != 2 or stereo_source.shape[1] < 2:
+    if mode == "off":
+        out = np.column_stack([voice * voice_gain, voice * voice_gain]).astype(np.float32)
+        return out, False
+    if stereo_source is None or stereo_source.ndim != 2 or stereo_source.shape[1] < 2:
         return np.column_stack([voice, voice]).astype(np.float32), False
     left = stereo_source[:, 0].astype(np.float32)
     right = stereo_source[:, 1].astype(np.float32)
@@ -209,6 +213,19 @@ def mix_voice_and_background(
     if n <= 0:
         return np.column_stack([voice, voice]).astype(np.float32), False
     left, right, voice = left[:n], right[:n], voice[:n]
+    if mode == "accompaniment":
+        # ``stereo_source`` is a separated accompaniment bed.
+        out = np.column_stack(
+            [
+                voice * voice_gain + left * background_gain,
+                voice * voice_gain + right * background_gain,
+            ]
+        ).astype(np.float32)
+        peak = float(np.max(np.abs(out))) if out.size else 0.0
+        if peak > 0.985:
+            out *= 0.985 / peak
+        has_bed = float(np.sqrt(np.mean(left * left + right * right))) >= 0.0015
+        return out, has_bed
     difference = left - right
     # For mono-ish streams there is no usable side channel.
     if float(np.sqrt(np.mean(difference * difference))) < 0.002:

@@ -1,0 +1,75 @@
+{
+  "version": "0.3.0",
+  "testedAt": "2026-12-19",
+  "environment": "Windows, RTX 3060 12GB (CUDA) for ASR/TTS/Demucs; polyvoice on CPU",
+  "settings_api": {
+    "public_get_hides_api_key": true,
+    "api_key_set_flag_returned": true,
+    "saving_unrelated_settings_preserves_saved_key": true,
+    "clear_api_key_works": true
+  },
+  "cloud_asr": {
+    "protocol": "OpenAI-compatible POST /v1/audio/transcriptions, multipart file, model, response_format=verbose_json",
+    "tested_with": "local mock HTTP server (not a paid external provider)",
+    "preview_job": "j-aa370b48",
+    "scope_seconds": 20,
+    "job_seconds_approx": 13,
+    "segments": 3,
+    "asrDevice": "cloud",
+    "asrProvider": "cloud",
+    "request_had_auth_header": true,
+    "request_had_file": true
+  },
+  "demucs": {
+    "model": "htdemucs via demucs-infer 4.4.0",
+    "preview_job": "j-75ff25de",
+    "preview_audio_seconds": 20.0,
+    "separation_seconds": 2.2,
+    "device": "cuda",
+    "result_background": "demucs-accompaniment",
+    "stream_job": "j-63790233",
+    "stream_audio_seconds": 35,
+    "stream_total_seconds": 25.8,
+    "stream_blocks": 2,
+    "stream_cues": 7
+  },
+  "diarization": {
+    "engine": "polyvoice 1.0.0 balanced pipeline, ahc clusterer, CPU",
+    "single_speaker_preview": {
+      "job": "j-d398c33a",
+      "audio_seconds": 25.0,
+      "elapsed_seconds": 0.72,
+      "num_speakers": 1,
+      "fallback": "single voice"
+    },
+    "stream_with_demucs": {
+      "job": "j-63790233",
+      "elapsed_seconds": 0.66,
+      "num_speakers": 1
+    },
+    "synthetic_two_speaker": {
+      "source": "concatenation of two local single-narrator clips, not a real Bilibili two-speaker episode",
+      "detected_speakers": 2,
+      "reference_seconds": [9.5, 9.5],
+      "turbo_conditionals_switched": true,
+      "tts_generated_seconds": [1.9, 2.38],
+      "voice_similarity": [0.8693, 0.8593]
+    }
+  },
+  "ui_test": {
+    "browser": "Playwright Chromium, unpacked Chrome MV3 extension",
+    "preview30_job_ui_seconds_approx": 21,
+    "settings_save_via_ui": true,
+    "demucs_and_diarization_options_enabled": true,
+    "cloud_fields_toggle_with_provider": true,
+    "subtitle_hide_show_button_works": true,
+    "subtitle_setting_persisted_to_backend": true,
+    "preview_result_after_restore": "5 cues, 30s audio"
+  },
+  "unit_tests": 32,
+  "notes": [
+    "Cloud ASR was validated against a local mock server; real provider latency, quota, billing and model naming were not tested.",
+    "Diarization and per-speaker voice switching are experimental. The multi-speaker path was validated on a synthetic two-speaker clip and with unit tests; a real multi-speaker Bilibili video was not validated end to end.",
+    "Audio, video, subtitle text and credentials are omitted from this metrics file."
+  ]
+}

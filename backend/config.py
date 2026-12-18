@@ -12,6 +12,7 @@ RUNTIME_DIR = Path(os.getenv("BILI_DUB_RUNTIME_DIR", ROOT / "runtime"))
 JOBS_DIR = RUNTIME_DIR / "jobs"
 LOGS_DIR = RUNTIME_DIR / "logs"
 GLOSSARY_FILE = Path(os.getenv("BILI_DUB_GLOSSARY_FILE", RUNTIME_DIR / "glossary.json"))
+SETTINGS_FILE = Path(os.getenv("BILI_DUB_SETTINGS_FILE", RUNTIME_DIR / "settings.json"))
 
 MODELS_DIR = Path(os.getenv("BILI_DUB_MODELS_DIR", ROOT / "models"))
 CHATTERBOX_DIR = Path(
@@ -22,6 +23,12 @@ TURBO_DIR = Path(
 )
 WHISPER_DIR = Path(
     os.getenv("BILI_DUB_WHISPER_DIR", MODELS_DIR / "faster-whisper-turbo")
+)
+DEMUCS_DIR = Path(
+    os.getenv("BILI_DUB_DEMUCS_DIR", MODELS_DIR / "demucs")
+)
+POLYVOICE_DIR = Path(
+    os.getenv("BILI_DUB_POLYVOICE_DIR", MODELS_DIR / "polyvoice")
 )
 
 _DEFAULT_FFMPEG = Path(r"C:\ffmpeg\bin\ffmpeg.exe")
@@ -97,6 +104,11 @@ def model_files_present() -> dict:
         "chatterbox": all((CHATTERBOX_DIR / name).exists() for name in MULTILINGUAL_REQUIRED),
         "chatterbox_turbo": turbo_files_present(),
         "faster_whisper": all((WHISPER_DIR / name).exists() for name in whisper_required),
+        "demucs": (DEMUCS_DIR / "955717e8-8726e21a.th").exists(),
+        "polyvoice": all(
+            (POLYVOICE_DIR / name).exists()
+            for name in ("powerset_int8.onnx", "resnet34_int8.onnx")
+        ),
         "ffmpeg": bool(FFMPEG and (Path(FFMPEG).exists() or shutil.which(FFMPEG))),
     }
 

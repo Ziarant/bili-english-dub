@@ -8,6 +8,7 @@
 | `stream-259-qa.json` | 259 秒成片回听自检：389 个预期词、385 个听到的词、31 次编辑、WER 7.97% |
 | `turbo-benchmark.json` | Chatterbox Turbo 基准：同一段 9.07 秒原声参考、同一组 8 句英语译文，生成 40.16 秒音频耗时 19.66 秒（RTF 0.49），平均 VoiceEncoder 余弦相似度 0.831 |
 | `efficiency-bv1r119.json` | 755 秒视频（BV1R119zgEAs）前 120 秒的效率对比：0.2.1 预热后首块 16.5 秒、4 块 20 句、总耗时 88.5 秒；以及升级前冷启动首块 201 秒的对照 |
+| `features-0.3.json` | 0.3.0 功能实测：云 ASR（本地 mock）、Demucs 分离耗时、polyvoice 单/双说话人、真实 Turbo 多参考切换、设置与字幕 UI 测试 |
 
 ## 口径说明
 

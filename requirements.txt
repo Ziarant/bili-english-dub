@@ -9,3 +9,6 @@ python-multipart>=0.0.9
 soundfile>=0.12
 requests>=2.31
 yt-dlp>=2026.12.12
+# Optional enhancements, loaded lazily only when selected in settings:
+demucs-infer==4.4.0
+polyvoice==1.0.0

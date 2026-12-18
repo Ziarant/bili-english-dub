@@ -81,6 +81,20 @@
       return response.health;
     },
 
+    getSettings: async function () {
+      var response = await send({ type: "BED_GET_SETTINGS" });
+      if (!response.ok) throw new Error(response.error || "读取设置失败");
+      backend = response.backend || backend;
+      return response.settings;
+    },
+
+    saveSettings: async function (payload) {
+      var response = await send({ type: "BED_SAVE_SETTINGS", payload: payload });
+      if (!response.ok) throw new Error(response.error || "保存设置失败");
+      backend = response.backend || backend;
+      return response.settings;
+    },
+
     createJob: async function (payload) {
       var response = await send({ type: "BED_CREATE_JOB", payload: payload });
       if (!response.ok) throw new Error(response.error || "创建任务失败");
