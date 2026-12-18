@@ -1,7 +1,9 @@
 import json
 import os
+import sys
 import tempfile
 import threading
+import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -10,7 +12,7 @@ from unittest import mock
 import numpy as np
 import soundfile as sf
 
-from backend import asr, bili, config, danmaku, diarize, media, settings, streaming, transcribe, translate, tts
+from backend import asr, bili, config, danmaku, diarize, jobs, media, settings, streaming, transcribe, translate, tts
 
 
 class TestBilibiliParsing(unittest.TestCase):
@@ -268,7 +270,10 @@ class TestSettings(unittest.TestCase):
             key
             for key in list(os.environ)
             if key.startswith("BILI_DUB_ASR_")
-            or key in ("BILI_DUB_BACKGROUND_MODE", "BILI_DUB_DIARIZATION_MODE", "BILI_DUB_DANMAKU_MODE")
+            or key in (
+                "BILI_DUB_BACKGROUND_MODE", "BILI_DUB_DIARIZATION_MODE",
+                "BILI_DUB_DANMAKU_MODE", "BILI_DUB_TTS_ACCENT", "BILI_DUB_TTS_GENDER",
+            )
         ]
         saved = {key: os.environ.pop(key) for key in keys}
         self.addCleanup(os.environ.update, saved)
@@ -286,7 +291,29 @@ class TestSettings(unittest.TestCase):
         self.assertTrue(public["subtitles"]["background"])
         self.assertEqual((public["subtitles"]["x"], public["subtitles"]["y"]), (0.5, 0.68))
         self.assertEqual(public["danmaku"]["mode"], "off")
+        self.assertEqual(public["tts"], {"accent": "clone", "gender": "female"})
+        self.assertIn("edgeTts", public["capabilities"])
         self.assertIn("asrProviders", public["capabilities"])
+
+    def test_tts_accent_persists_and_validates(self):
+        saved = settings.update_settings({"tts": {"accent": "en-gb", "gender": "male"}})
+        self.assertEqual(saved["tts"], {"accent": "en-GB", "gender": "male"})
+        saved = settings.update_settings({"tts": {"accent": "en-au", "gender": "robot"}})
+        self.assertEqual(saved["tts"], {"accent": "en-GB", "gender": "male"})
+        saved = settings.update_settings({"subtitles": {"show": False}})
+        self.assertEqual(saved["tts"], {"accent": "en-GB", "gender": "male"})
+
+    def test_job_fingerprint_tracks_audio_settings_not_display_only_settings(self):
+        base = jobs.settings_fingerprint()
+        settings.update_settings({"tts": {"accent": "en-US", "gender": "female"}})
+        us = jobs.settings_fingerprint()
+        self.assertNotEqual(base, us)
+        settings.update_settings({"subtitles": {"show": False}, "danmaku": {"mode": "bilingual"}})
+        self.assertEqual(us, jobs.settings_fingerprint())
+        settings.update_settings({"background_mode": "off"})
+        self.assertNotEqual(us, jobs.settings_fingerprint())
+        settings.update_settings({"tts": {"accent": "en-GB", "gender": "male"}})
+        self.assertNotEqual(us, jobs.settings_fingerprint())
 
     def test_danmaku_mode_persists_and_ignores_invalid(self):
         saved = settings.update_settings({"danmaku": {"mode": "bilingual"}})
@@ -589,6 +616,63 @@ class TestMultiReferenceTts(unittest.TestCase):
             self.assertEqual(engine.active_reference_key, "speaker:1")
             with self.assertRaises(tts.TTSError):
                 engine.use_reference("missing")
+
+
+class TestAccentTts(unittest.TestCase):
+    def test_engine_selection_and_voice_mapping(self):
+        engine = tts.get_tts_engine({"accent": "en-GB", "gender": "male"})
+        self.addCleanup(tts._SHARED_EDGE_ENGINES.pop, ("en-GB", "male"), None)
+        self.assertIsInstance(engine, tts.EdgeTTSEngine)
+        self.assertEqual(engine.voice, "en-GB-RyanNeural")
+        self.assertEqual(engine.accent, "en-GB")
+        self.assertEqual(engine.gender, "male")
+        self.assertEqual(engine.backend, "edge")
+        self.assertEqual(engine.sr, 24000)
+        clone = tts.VoiceCloneEngine(log=lambda m: None)
+        self.assertIs(tts.get_tts_engine({"accent": "clone"}, tts_engine=clone), clone)
+        self.assertIs(tts.get_tts_engine({}, tts_engine=clone), clone)
+        self.assertIs(tts.get_tts_engine({"accent": "auto"}, tts_engine=clone), clone)
+        with self.assertRaises(tts.TTSError):
+            tts.EdgeTTSEngine("en-AU", "female")
+
+    def test_edge_speak_robust_with_fake_transport_and_decoder(self):
+        saved = []
+        fake_edge = types.SimpleNamespace()
+
+        class FakeCommunicate:
+            def __init__(self, text, voice, rate="+0%", volume="+0%"):
+                self.text = text
+                self.voice = voice
+                self.rate = rate
+                self.volume = volume
+
+            async def save(self, path):
+                saved.append((self.text, self.voice, self.rate, self.volume))
+                Path(path).write_bytes(b"fake-mp3-bytes")
+
+        fake_edge.Communicate = FakeCommunicate
+
+        def fake_extract(source, output, *, sr=16000, channels=1, **kwargs):
+            self.assertEqual(Path(source).suffix, ".mp3")
+            self.assertEqual(sr, 24000)
+            self.assertEqual(channels, 1)
+            arr = 0.1 * np.ones(sr // 10, dtype=np.float32)
+            sf.write(str(output), arr, sr, subtype="PCM_16")
+            return Path(output)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "edge_test.wav"
+            with mock.patch.dict(sys.modules, {"edge_tts": fake_edge}), mock.patch.object(
+                media, "extract_audio", side_effect=fake_extract
+            ):
+                engine = tts.EdgeTTSEngine("en-US", "female", log=lambda m: None)
+                arr = engine.speak_robust("Hello there.", out, retries=0, log=None)
+            self.assertEqual(saved, [("Hello there.", "en-US-AriaNeural", "+0%", "+0%")])
+            self.assertGreater(arr.size, 0)
+            self.assertTrue(out.exists())
+            self.assertFalse(out.with_suffix(".edge.mp3").exists())
+            self.assertEqual(engine.similarity_to_reference(out), 0.0)
+            self.assertEqual(engine.voice_label, "美音 · 女声（Aria）")
 
 
 if __name__ == "__main__":

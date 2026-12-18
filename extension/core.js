@@ -207,6 +207,11 @@
       f.bgSelect.value = settings.background_mode || "side_channel";
       f.diarSelect.value = settings.diarization_mode || "off";
       f.danmakuSelect.value = danmakuMode;
+      var ttsCfg = settings.tts || {};
+      var accentValue =
+        ttsCfg.accent === "en-US" || ttsCfg.accent === "en-GB" ? ttsCfg.accent : "clone";
+      f.accentSelect.value = accentValue;
+      f.voiceGender.value = ttsCfg.gender === "male" ? "male" : "female";
       f.subtitleCheck.checked = S.showSubtitles;
       updateSubtitleStyleControls();
       var caps = S.settingsMeta || {};
@@ -224,11 +229,19 @@
           ? "自动区分说话人（实验）"
           : "自动区分说话人（需安装 polyvoice 与模型）";
       }
+      var edgeAvailable = caps.edgeTts !== false;
+      Array.prototype.forEach.call(f.accentSelect.options, function (option) {
+        if (option.value === "en-US" || option.value === "en-GB") {
+          option.disabled = !edgeAvailable;
+        }
+      });
+      if (f.voiceGender) f.voiceGender.disabled = accentValue === "clone" || !edgeAvailable;
       var unavailable = [];
       if (!caps.demucs) unavailable.push("Demucs 不可用");
       if (!caps.polyvoice) unavailable.push("polyvoice 不可用");
+      if (!edgeAvailable) unavailable.push("Edge TTS 不可用");
       f.featureHint.textContent = unavailable.length
-        ? unavailable.join("；") + "。先安装 requirements 并运行 scripts/download_models.py。"
+        ? unavailable.join("；") + "。请安装 requirements 中的依赖并下载缺失模型（scripts/download_models.py）。"
         : "";
       syncSettingsUi();
     }
@@ -246,6 +259,11 @@
     if (!S.settingsFields) return;
     S.settingsFields.cloudBox.style.display =
       S.settingsFields.asrProvider.value === "cloud" ? "block" : "none";
+    var edgeAvailable = !S.settingsMeta || S.settingsMeta.edgeTts !== false;
+    if (S.settingsFields.voiceGender) {
+      S.settingsFields.voiceGender.disabled =
+        S.settingsFields.accentSelect.value === "clone" || !edgeAvailable;
+    }
   }
 
   function loadSettings(force) {
@@ -701,6 +719,7 @@
       },
       background_mode: f.bgSelect.value,
       diarization_mode: f.diarSelect.value,
+      tts: { accent: f.accentSelect.value, gender: f.voiceGender.value },
       danmaku: { mode: f.danmakuSelect.value },
       subtitles: Object.assign({}, S.subtitleStyle, {
         show: !!f.subtitleCheck.checked,
@@ -1044,6 +1063,25 @@
     selectOption(diarSelect, "auto", "自动区分说话人（实验）");
     settingsBody.appendChild(settingRow("说话人区分", diarSelect));
 
+    var accentSelect = document.createElement("select");
+    accentSelect.className = "bed-select bed-setting-select";
+    selectOption(accentSelect, "clone", "原声克隆（默认）");
+    selectOption(accentSelect, "en-US", "美音（US）");
+    selectOption(accentSelect, "en-GB", "英音（UK）");
+    settingsBody.appendChild(settingRow("英语口音", accentSelect));
+    var voiceGender = document.createElement("select");
+    voiceGender.className = "bed-select bed-setting-select";
+    selectOption(voiceGender, "female", "女声");
+    selectOption(voiceGender, "male", "男声");
+    settingsBody.appendChild(settingRow("合成声音", voiceGender));
+    settingsBody.appendChild(
+      el(
+        "div",
+        "bed-settings-hint",
+        "美音/英音使用 Edge 在线神经语音（需联网，不再克隆原说话人音色）；原声克隆保持原片音色。"
+      )
+    );
+
     var danmakuSelect = document.createElement("select");
     danmakuSelect.className = "bed-select bed-setting-select";
     selectOption(danmakuSelect, "off", "关闭（默认）");
@@ -1147,6 +1185,8 @@
       asrClearKey: asrClearKey,
       bgSelect: bgSelect,
       diarSelect: diarSelect,
+      accentSelect: accentSelect,
+      voiceGender: voiceGender,
       danmakuSelect: danmakuSelect,
       subtitleCheck: subtitleCheck,
       subtitleSize: subtitleSize,
@@ -1160,6 +1200,7 @@
       saveBtn: saveSettingsButton,
     };
     asrProvider.addEventListener("change", syncSettingsUi);
+    accentSelect.addEventListener("change", syncSettingsUi);
     subtitleCheck.addEventListener("change", function () {
       applySubtitleVisibility(subtitleCheck.checked);
       persistSubtitleSetting(S.showSubtitles);

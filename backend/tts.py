@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import asyncio
 import os
 import re
 from pathlib import Path
@@ -13,6 +14,14 @@ import soundfile as sf
 from . import config
 
 _SHARED_ENGINE: "VoiceCloneEngine | None" = None
+_SHARED_EDGE_ENGINES: dict[tuple[str, str], "EdgeTTSEngine"] = {}
+
+EDGE_VOICES = {
+    ("en-US", "female"): ("en-US-AriaNeural", "美音 · 女声（Aria）"),
+    ("en-US", "male"): ("en-US-GuyNeural", "美音 · 男声（Guy）"),
+    ("en-GB", "female"): ("en-GB-SoniaNeural", "英音 · 女声（Sonia）"),
+    ("en-GB", "male"): ("en-GB-RyanNeural", "英音 · 男声（Ryan）"),
+}
 
 
 class TTSError(RuntimeError):
@@ -343,6 +352,95 @@ class VoiceCloneEngine:
             return 0.0
 
 
+class EdgeTTSEngine(VoiceCloneEngine):
+    """Standard US/UK English voices via Microsoft Edge neural TTS.
+
+    Accent presets intentionally do not clone the original speaker's timbre:
+    the online voice guarantees the chosen accent. The "clone" setting keeps
+    using Chatterbox exactly as before.
+    """
+
+    def __init__(self, accent: str = "en-US", gender: str = "female", log=None):
+        super().__init__(log=log)
+        voice_info = EDGE_VOICES.get((accent, gender))
+        if voice_info is None:
+            raise TTSError(f"不支持的英语口音组合: {accent}/{gender}")
+        self.accent = accent
+        self.gender = gender
+        self.voice, self.voice_label = voice_info
+        self.backend = "edge"
+        self.engine_name = "Edge TTS"
+        self.device = "edge"
+        self.sr = 24000
+        self._loaded = False
+
+    def load(self) -> None:
+        if self._loaded:
+            return
+        try:
+            import edge_tts  # noqa: PLC0415,F401
+        except Exception as exc:  # noqa: BLE001
+            raise TTSError(
+                "美音/英音需要 edge-tts；请重新安装 requirements.txt 或选择原声克隆"
+            ) from exc
+        self._loaded = True
+        self.log(f"英语口音: {self.voice_label}（Edge 在线神经语音，不使用原声克隆）")
+
+    def prepare_reference(self, wav_path: str | Path, *, key: str | None = None, meta: dict | None = None) -> None:
+        self.load()
+
+    def has_reference(self, key: str) -> bool:
+        return True
+
+    def use_reference(self, key: str) -> None:
+        self.active_reference_key = key or "edge"
+
+    def speak(self, text: str, out_wav: str | Path) -> np.ndarray:
+        self.load()
+        import edge_tts  # noqa: PLC0415
+
+        clean = self._clean_text(text)
+        if not re.search(r"[A-Za-z]", clean):
+            raise TTSError("文本不含可朗读的字母")
+        if len(clean) > 600:
+            clean = clean[:597].rsplit(" ", 1)[0] + "."
+        out_wav = Path(out_wav)
+        out_wav.parent.mkdir(parents=True, exist_ok=True)
+        mp3_path = out_wav.with_suffix(".edge.mp3")
+
+        async def _save() -> None:
+            communicator = edge_tts.Communicate(
+                clean, self.voice, rate="+0%", volume="+0%"
+            )
+            await communicator.save(str(mp3_path))
+
+        try:
+            asyncio.run(_save())
+            from . import media  # noqa: PLC0415
+
+            media.extract_audio(mp3_path, out_wav, sr=self.sr, channels=1)
+        except Exception as exc:  # noqa: BLE001
+            raise TTSError(f"Edge TTS 合成失败（{self.voice_label}）: {exc}") from exc
+        finally:
+            try:
+                mp3_path.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+        arr, _sr = sf.read(str(out_wav), dtype="float32", always_2d=False)
+        arr = np.asarray(arr, dtype=np.float32).reshape(-1)
+        if arr.size == 0 or not np.isfinite(arr).all():
+            raise TTSError("Edge TTS 返回空音频或非法数值")
+        peak = float(np.max(np.abs(arr)))
+        if peak > 0.985:
+            arr = arr * (0.985 / peak)
+            sf.write(str(out_wav), arr, self.sr, subtype="PCM_16")
+        return arr
+
+    def similarity_to_reference(self, wav_path: str | Path) -> float:
+        # Not a voice clone; VoiceEncoder similarity is not applicable.
+        return 0.0
+
+
 def split_tts_text(text: str) -> list[str]:
     """Split a problematic English cue into smaller speakable phrases."""
     clean = VoiceCloneEngine._clean_text(text)
@@ -378,3 +476,26 @@ def get_shared_engine(backend: str | None = None) -> VoiceCloneEngine:
     ):
         _SHARED_ENGINE = VoiceCloneEngine(backend=backend)
     return _SHARED_ENGINE
+
+
+def get_shared_edge_engine(accent: str, gender: str, log=None) -> EdgeTTSEngine:
+    key = (accent, gender)
+    engine = _SHARED_EDGE_ENGINES.get(key)
+    if engine is None:
+        engine = EdgeTTSEngine(accent=accent, gender=gender, log=log)
+        _SHARED_EDGE_ENGINES[key] = engine
+    if log:
+        engine.log = log
+    return engine
+
+
+def get_tts_engine(tts_settings: dict | None = None, log=None, tts_engine=None):
+    """Pick Chatterbox clone (default) or an Edge accent engine for a job."""
+    cfg = tts_settings or {}
+    accent = str(cfg.get("accent") or "clone")
+    if accent in ("en-US", "en-GB"):
+        gender = str(cfg.get("gender") or "female").lower()
+        if gender not in ("female", "male"):
+            gender = "female"
+        return get_shared_edge_engine(accent, gender, log=log)
+    return tts_engine or get_shared_engine()

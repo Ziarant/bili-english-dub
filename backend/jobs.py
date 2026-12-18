@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import queue
 import re
 import threading
@@ -11,7 +12,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import bili, config, pipeline, streaming, transcribe, tts
+from . import bili, config, pipeline, settings, streaming, transcribe, tts
 
 
 ACTIVE_STATUSES = {
@@ -26,6 +27,27 @@ ACTIVE_STATUSES = {
     "preparing",
     "streaming",
 }
+
+
+def settings_fingerprint() -> str:
+    """Hash only settings that change generated audio (never API keys)."""
+    cfg = settings.load_settings()
+    asr = cfg.get("asr") or {}
+    tts_cfg = cfg.get("tts") or {}
+    relevant = {
+        "asr": {
+            key: asr.get(key)
+            for key in ("provider", "base_url", "model", "fallback_to_local")
+        },
+        "background_mode": cfg.get("background_mode"),
+        "diarization_mode": cfg.get("diarization_mode"),
+        "tts": {
+            "accent": tts_cfg.get("accent") or "clone",
+            "gender": tts_cfg.get("gender") or "female",
+        },
+    }
+    payload = json.dumps(relevant, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
 
 
 def _now() -> str:
@@ -86,6 +108,7 @@ class JobManager:
             None if request.get("duration") is None else round(float(request["duration"]), 2),
             request.get("source_lang") or "auto",
             bool(request.get("stream")),
+            settings_fingerprint(),
         )
 
     def submit(self, request: dict, cookies=None, force: bool = False) -> dict:

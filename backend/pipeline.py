@@ -13,7 +13,7 @@ import numpy as np
 import soundfile as sf
 
 from . import asr as asr_provider, bili, config, diarize, media, separate, settings, translate
-from .tts import VoiceCloneEngine, get_shared_engine
+from .tts import VoiceCloneEngine, get_tts_engine
 
 
 SR = 24000
@@ -82,6 +82,8 @@ def run_pipeline(
     job_asr = job_settings["asr"]
     bg_mode = job_settings["background_mode"]
     diar_mode = job_settings["diarization_mode"]
+    tts_cfg = job_settings.get("tts") or {}
+    accent = str(tts_cfg.get("accent") or "clone")
 
     step("resolving", 3, "解析视频信息与音频流…")
     meta = bili.resolve_video(bvid, page, cookies, request.get("url"))
@@ -233,7 +235,7 @@ def run_pipeline(
 
     speaker_info: dict = {"enabled": False, "num_speakers": 1, "turns": []}
     use_multi = False
-    if diar_mode == "auto":
+    if diar_mode == "auto" and accent == "clone":
         try:
             speaker_info = diarize.diarize_file(asr_source, log=log)
             if speaker_info.get("enabled") and speaker_info.get("turns"):
@@ -247,11 +249,23 @@ def run_pipeline(
                 "turns": [],
                 "error": str(exc)[:220],
             }
+    elif diar_mode == "auto":
+        speaker_info = {
+            "enabled": False,
+            "num_speakers": 1,
+            "turns": [],
+            "reason": "accent_mode",
+        }
 
-    step("synthesizing", 54, "加载声音克隆模型…")
-    engine = tts_engine or get_shared_engine()
+    step(
+        "synthesizing",
+        54,
+        "加载声音克隆模型…" if accent == "clone" else "加载英语口音语音…",
+    )
+    engine = get_tts_engine(tts_cfg, log=log, tts_engine=tts_engine)
     engine.log = log
     engine.load()
+    accent_mode = engine.backend == "edge"
     min_ref = 5.3 if engine.backend == "turbo" else 2.5
     ref_dir = workdir / "refs"
     ref_dir.mkdir(exist_ok=True)
@@ -259,7 +273,7 @@ def run_pipeline(
     speaker_summary: list[dict] = []
     primary_speaker = 0
     ref_start = ref_end = 0.0
-    reference_mode = "single"
+    reference_mode = "accent" if accent_mode else "single"
     if use_multi:
         totals = diarize.speaker_totals(speaker_info["turns"])
         primary_hint = diarize.primary_speaker(speaker_info["turns"])
@@ -330,10 +344,11 @@ def run_pipeline(
         engine.prepare_reference(ref_wav, key="default", meta={"start": ref_start, "end": ref_end})
         for seg in segments:
             seg.pop("speaker", None)
+    voice_desc = engine.voice_label if accent_mode else "原说话人音色"
     progress(
         "synthesizing",
         57,
-        f"用原说话人音色合成 {len(segments)} 句英语…",
+        f"用{voice_desc}合成 {len(segments)} 句英语…",
         tts_device=engine.device,
     )
 
@@ -485,14 +500,20 @@ def run_pipeline(
         "sourceLanguage": asr["language"],
         "targetLanguage": "en",
         "voice": {
-            "backend": f"{engine.engine_name} (zero-shot voice clone)",
+            "backend": (
+                f"{engine.engine_name} ({engine.voice_label})"
+                if accent_mode else f"{engine.engine_name} (zero-shot voice clone)"
+            ),
             "engine": engine.engine_name,
             "device": engine.device,
-            "referenceStart": round(clip_start + ref_start, 3),
-            "referenceEnd": round(clip_start + ref_end, 3),
+            "accent": engine.accent if accent_mode else "clone",
+            "voiceLabel": engine.voice_label if accent_mode else None,
+            "referenceStart": None if accent_mode else round(clip_start + ref_start, 3),
+            "referenceEnd": None if accent_mode else round(clip_start + ref_end, 3),
             "referenceMode": reference_mode,
             "speakers": len(speaker_summary) if speaker_summary else 1,
-            "similarity": round(mean_sim, 4),
+            "similarity": None if accent_mode else round(mean_sim, 4),
+            "similarityApplicable": not accent_mode,
         },
         "speakers": speaker_summary,
         "diarization": {
@@ -516,9 +537,15 @@ def run_pipeline(
     (workdir / "result.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    log(
-        f"完成: {len(cues)} 条字幕, 音轨 {clip_len:.2f}s, "
-        f"音色相似度 {mean_sim:.3f}, 背景层={background_label}"
-    )
+    if accent_mode:
+        log(
+            f"完成: {len(cues)} 条字幕, 音轨 {clip_len:.2f}s, "
+            f"英语口音={engine.voice_label}（非音色克隆）, 背景层={background_label}"
+        )
+    else:
+        log(
+            f"完成: {len(cues)} 条字幕, 音轨 {clip_len:.2f}s, "
+            f"音色相似度 {mean_sim:.3f}, 背景层={background_label}"
+        )
     progress("done", 100, "英语配音与英文字幕已生成", result=result)
     return result

@@ -17,10 +17,10 @@ official Bilibili Electron client (CDP :9229)     Chrome Bilibili tab (MV3)
                       ├─ diarize.py    optional polyvoice speaker turns + per-speaker references
                       ├─ danmaku.py    batch danmaku translation, language grouping, in-memory LRU cache
                       ├─ translate.py  Edge batch endpoint (fallback MyMemory) / OpenAI-compatible LLM, glossary placeholders
-                      ├─ tts.py        VoiceCloneEngine: Turbo/Multilingual, shared cache, multi-reference conditionals
+                      ├─ tts.py        VoiceCloneEngine: Turbo/Multilingual, shared cache, multi-reference conditionals; EdgeTTSEngine for US/UK accents
                       ├─ pipeline.py   one-shot preview → dub.wav/m4a, en.srt, result.json
                       ├─ streaming.py  rolling block session → blocks/block_NNN/{audio.m4a,block.json}, growing result
-                      └─ jobs.py       JSON-persisted FIFO jobs, cancelRequested flag, status transitions
+                      └─ jobs.py       JSON-persisted FIFO jobs, cancelRequested flag, status transitions, settings_fingerprint dedupe
                          server.py      REST + CORS + /api/jobs/{id}/blocks/{n}/audio
 ```
 
@@ -107,6 +107,16 @@ official Bilibili Electron client (CDP :9229)     Chrome Bilibili tab (MV3)
 - `GET /api/jobs/{id}/subtitles` and `/manifest` may return partial data as soon as result cues exist; `/audio` and `/wav` still require `done`.
 - `audioUrl` for preview remains valid; stream blocks use the `/blocks/{index}/audio` endpoint.
 - `progress` for a stream means coverage percent, not "job time"; do not interpret 100% progress while status is streaming as completed.
+
+## English accent presets and job cache fingerprint (0.3.4)
+
+- Settings: `tts = {accent: "clone"|"en-US"|"en-GB", gender: "female"|"male"}`, defaults `clone`/`female`. Env defaults `BILI_DUB_TTS_ACCENT` / `BILI_DUB_TTS_GENDER`. UI rows “英语口音” and “合成声音”; the gender select is disabled for clone or when `capabilities.edgeTts` is false. `settings.normalize_accent` canonicalizes `en-us`/`en-gb`; invalid accents/genders are ignored on merge.
+- Clone path (default): `get_tts_engine(tts_settings, log, tts_engine)` returns the supplied/shared `VoiceCloneEngine`; pipeline/streaming reference selection and multi-speaker logic are unchanged.
+- Edge path: `EdgeTTSEngine` subclasses `VoiceCloneEngine` and inherits `speak_robust` (split sentences/retry). `EDGE_VOICES` maps en-US/female→en-US-AriaNeural (Aria), en-US/male→en-US-GuyNeural (Guy), en-GB/female→en-GB-SoniaNeural (Sonia), en-GB/male→en-GB-RyanNeural (Ryan). `load()` imports `edge_tts` (requirements pin `edge-tts==7.4.2`) or raises a clear TTSError. `speak()` runs `asyncio.run(Communicate(clean, voice, rate="+0%", volume="+0%").save(tmp .mp3))`, decodes with `media.extract_audio` to 24k mono WAV, removes the temp mp3 in `finally`, peak-limits to 0.985. `prepare_reference`/`use_reference` are no-ops; `similarity_to_reference` returns 0.0 internally because VoiceEncoder similarity is not applicable.
+- Pipeline/streaming: when accent is en-US/en-GB, skip diarization (`result.diarization.enabled=false`, `reason="accent_mode"`) and skip original-reference/multi-speaker setup; do not require ≥6s remaining audio for a reference. Result voice: `engine="Edge TTS"`, `backend="Edge TTS (label)"`, `accent`, `voiceLabel`, `referenceMode="accent"`, `referenceStart=null`, `referenceEnd=null`, `similarity=null`, `similarityApplicable=false`. Logs show the selected accent instead of a cosine score. The default clone path still uses Chatterbox and local reference audio. Only translated English text is sent to Edge TTS (no source audio, no API key).
+- Cache fingerprint: `jobs.settings_fingerprint()` hashes ASR provider/base_url/model/fallback_to_local, background_mode, diarization_mode, tts.accent and tts.gender (sha256, first 16 hex chars) and is appended to `JobManager._dedupe_key`. It must never include API keys or display-only settings (subtitles/danmaku/style), so changing accent/background/diarization/ASR creates a new task even when the UI sends `force=false`, while subtitle/danmaku styling does not invalidate generated audio. Observed bug: before 0.3.4, switching to US via the extension and clicking generate reused an old clone job (3s “done”) because the dedupe key lacked settings.
+- Verification: 42 unit tests (accent settings/validation, engine mapping/selection, Edge speak with a fake transport+decoder and temp mp3 cleanup, settings fingerprint audio-vs-display fields). UI Chromium extension: initial clone/female with disabled gender, saved en-US/female via UI, backend persisted and gender enabled. Real previews: `j-061a9fed` en-US/female Aria (20s, 2 cues, 0 failed, ttsDevice=edge, similarity null, diarization accent_mode); switching to en-GB/male and submitting the same request with `force=false` created new `j-def362c1` (Ryan, 20s, 2 cues, 0 failed). After tests, tts was restored to clone/female; other user settings were not overwritten.
+- Limits: US/UK use online Edge TTS voices and do not preserve the original speaker timbre; network is required. Edge failures follow existing per-cue retry/skip behavior. Clone remains the offline/original-timbre option. `similarity` is null for accent presets.
 
 ## Danmaku translation (0.3.1)
 

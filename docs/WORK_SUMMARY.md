@@ -1,4 +1,4 @@
-# 工作总结：Bili English Dub（0.1.0 → 0.3.3）
+# 工作总结：Bili English Dub（0.1.0 → 0.3.4）
 
 更新时间：2026-12-19。本文总结从原型到长视频滚动配音及增强功能的主要工作、实测数据与遗留问题。详细使用说明见仓库根目录 [README](../README.md)；选型调研见 [RESEARCH](RESEARCH.md)。
 
@@ -80,6 +80,16 @@
 - **测试**：新增 2 项离线测试（共 38 项）：模拟 A 在块内、B 跨 130.0 边界且块尾延到 130.8；当前块包含完整 A/B，下一块 padded 窗口只保留新句 C、不重复 B；验证延长不超过 `analysis_end`、连续跨句链式延长、恰好结束/开始在边界的句不触发延长。
 - **真实回归（j-9d9fcd15）**：同视频同起点重跑，8 块 / 24 句 / 116.8 秒，7 个块边界的连续词重叠均为 0（旧任务 160.6 秒重复句消失；该句现在只作为块 2 末尾一次出现，块 3 从新句开始）。首次运行日志显示块 1 计划边界 136.333s 因断句延到 137.508s（+1.17s，标签 02:18），随后块边界移到 137.51/161.57/190.91/224.68/261.50/284.48。回归同时出现 1 次 TTS 单句失败被跳过，且音乐/歌声密集的块 5 ASR 分段波动（新窗口误把一段识别成“歌声”等，漏掉部分句），总 cue 24 少于旧任务 29；这是既有的识别稳定性问题，不是切块重复，需另行改进（本节不声称已修复）。详见 `samples/stream-seam-fix-0.3.3.json`。
 
+### 0.3.4 新增：英语口音选项（原声克隆 / 美音 / 英音）
+
+- **背景**：用户觉得当前英语有“咖喱味”。原因是 Chatterbox 为零样本音色克隆，口音跟随从中文原声提取的参考音色；Chatterbox 没有口音参数，本机 SAPI 只有美音 Zira/David、没有英音。Edge TTS 7.4.2 可安装且四个英文声音实测可合成（约 1.3–1.5 秒/句），因此用它提供明确的美音/英音。
+- **设置**：新增 `tts.accent ∈ {clone, en-US, en-GB}`（默认 `clone`）与 `tts.gender ∈ {female, male}`（默认 `female`）；环境变量默认值 `BILI_DUB_TTS_ACCENT` / `BILI_DUB_TTS_GENDER`。面板“设置”新增「英语口音」与「合成声音」下拉框；原声克隆时声音选择禁用；缺 edge-tts 时禁美/英音并提示。明确提示：美音/英音使用 Edge 在线语音，需要联网且不再克隆原说话人音色；默认原声克隆不变。
+- **引擎**：`backend/tts.py` 新增 `EdgeTTSEngine`（继承 `VoiceCloneEngine` 复用 `speak_robust` 拆句重试）。映射：en-US/female→en-US-AriaNeural（Aria）、en-US/male→en-US-GuyNeural（Guy）、en-GB/female→en-GB-SoniaNeural（Sonia）、en-GB/male→en-GB-RyanNeural（Ryan）。`edge-tts==7.4.2` 在线合成 mp3 → FFmpeg 解成 24k mono wav → 临时 mp3 清理；参考/切换接口 no-op，结果 `similarity=null`、`similarityApplicable=false`、任务日志显示所用口音。`get_tts_engine(tts_settings, …)` 统一选择；`requirements.txt` 加 `edge-tts==7.4.2`；`/api/settings.capabilities.edgeTts` 标志可用性。
+- **管线**：`pipeline.py`/`streaming.py` 在 Edge 口音模式跳过 speaker diarization（`reason=accent_mode`）与原声参考/多说话人准备；结果 `voice.engine="Edge TTS"`、`accent`、`voiceLabel`、`referenceMode="accent"`、`referenceStart/End=null`、`similarity=null`。Preview 与 streaming 都可用；无需剩余音频 ≥6 秒（不选原声参考）。克隆路径完全沿用原逻辑。
+- **缓存指纹修复**：UI 实测切到美音后点生成 3 秒“完成”但后端无新任务——因为 `jobs._dedupe_key` 只含 bvid/page/start/duration/source_lang/stream，复用了旧的原声克隆任务。新增 `jobs.settings_fingerprint()`（SHA256 截 16 位）纳入 ASR provider/base_url/model/fallback、background_mode、diarization_mode、tts.accent/gender，不含 API key 与字幕/弹幕等显示设置；加入去重键。改口音后即使不 force 也会新建任务。
+- **验证**：42 项离线单测（新增口音持久化/非法值、引擎映射与选择、假 edge_tts+假解码验证 wav 输出/临时文件清理、任务缓存指纹对音频设置与显示设置的区分）。UI 初始 clone/female 且声音禁用 → UI 选 en-US/female 保存 → 后端持久化、声音选择启用。真实预览：`j-061a9fed` 美音女声 Aria（20s，2 句，0 失败，ttsDevice=edge，similarity null，diarization reason accent_mode）；切 en-GB/male 后同一请求 **force=false** 新建 `j-def362c1`（英音男声 Ryan，20s，2句，0失败，新 job id），证明缓存指纹生效。测试后已把 `tts` 恢复为 clone/female；未覆盖用户其他设置。
+- **限制**：美音/英音需联网；使用标准在线英文声音，不保留原说话人音色（不能同时得到原音色+标准口音）；Edge 失败沿用单句重试/跳过行为；只有英文字幕文本发送给 Edge TTS，不发送源音频或 API key；默认原声克隆仍可离线。
+
 ## 3. 实测数据
 
 | 测试 | 配置 | 结果 |
@@ -105,7 +115,9 @@
 | 0.3.2 字幕样式交互 | Chromium 扩展 + CDP 真实鼠标事件 | 字号 24.85→37.28px（150%）；颜色 #FFD400；关闭底色透明；拖动 (50%,68%)→(30%,28%) 中心/后端一致；恢复默认全部复位；新 profile 重载后 120%/绿色/无底色/25%,30% 在字幕显示时正确渲染 |
 | 桌面客户端 0.3.2 | 带查询参数真实导航 + 只读诊断 | core 0.3.2 已加载、`.bed-range`/`.bed-color` 存在、样式值 100%/#ffffff；保持用户设置 show=false、danmaku=replace；未打断正在播放的视频 |
 | 0.3.3 切块修复回归 | 同一视频 BV1BYh46WEtE、起点 98.33 秒、stream=true、force（j-9d9fcd15） | 8 块 / 24 句；116.8 秒；7 个块边界的 last-prev 与 first-next 连续词重叠均为 0（旧任务 160.6 秒重复句消失）；运行日志出现“块尾延后 1.17s 至 02:18”。同时观察到 1 次 TTS 失败被跳过、音乐性重的块 ASR 分段波动使总句数少于旧任务（24 vs 29）；不是切块重复，属于既有的识别/合成稳定性问题。 |
-| 单元测试 | 离线 | 38/38 通过（新增跨块句延展/原始中点归属去重；此前的字幕样式、弹幕、设置、ASR、分离、说话人、TTS 测试继续通过） |
+| 0.3.4 英语口音 E2E | 20 秒预览，BV1PkC7zSE2z | 美音女声 Aria（j-061a9fed）2 句/0 失败/Edge TTS；英音男声 Ryan（j-def362c1，force=false 新任务）2 句/0 失败；均为 ttsDevice=edge、similarity=null、referenceMode=accent；diarization 跳过（accent_mode） |
+| 0.3.4 UI/缓存 | Chromium 扩展 + settings API + jobs 指纹 | UI 初始 clone/female 声音禁用 → 选 en-US/female 保存成功并启用；设置变化后相同请求不再复用旧任务 |
+| 单元测试 | 离线 | 42/42 通过（新增口音设置/引擎映射/Edge 合成 mock/任务缓存指纹测试；此前的切块、字幕样式、弹幕、设置、ASR、分离、说话人、TTS 测试继续通过） |
 
 口径提醒：音色相似度是 Chatterbox VoiceEncoder 余弦值，不是人工听感/MOS；“回听 WER”由 faster-whisper 对合成英语音轨再转写后与字幕比较，属于模型链自检，不是人工校对。
 
@@ -130,6 +142,7 @@
 - **弹幕翻译**：0.3.1 实验功能；只处理 DOM 弹幕的直接文本，SVG/高级/画布弹幕和烧录字幕不处理；原文会短暂显示，长译文可能重叠；B 站节点复用已处理但未在桌面端做实时翻译端到端验证；弹幕文本会发送到翻译服务。
 - **字幕样式**：0.3.2 可拖动英文字幕并调字号/颜色/底色，但只在英语字幕显示时可拖，不支持每句单独样式/描边颜色/自定义边框；拖动/样式交互在 Chromium 扩展验证，桌面客户端只读确认新控件。旧注入页面可能需要真实刷新/重开视频才能加载新 core。
 - **流式切块边界**：0.3.3 已修复跨块句重复/裁剪；句尾若超过 1.2 秒上下文窗口仍可能截断（不会重复）。纯音乐/无语音块没有 cue 属正常（不会给音乐配音）；B 站原生字幕/烧录字幕不由切块处理。
+- **英语口音**：0.3.4 提供美音/英音（Edge 在线神经语音，4 个声音），但不再克隆原说话人音色且需联网；Edge 失败按单句重试/跳过。若要保留原音色或完全离线，选「原声克隆」。声纹余弦不适用于口音预设（`similarity=null`）。
 - **原生字幕**：烧录在视频里的中文字幕无法被音轨替换去除；英语字幕是额外叠层。
 
 ## 6. 相关文件
@@ -137,5 +150,5 @@
 - [README](../README.md)：精简版安装、使用、API、配置与限制。
 - [Agent skill](../skills/bili-english-dub/SKILL.md)：给 agent 使用的操作/修改指南。
 - [架构参考](../skills/bili-english-dub/references/architecture.md) 与 [运维参考](../skills/bili-english-dub/references/operations.md)。
-- [实测摘要](../samples/stream-259-summary.json)、[回听 QA](../samples/stream-259-qa.json)、[Turbo 基准](../samples/turbo-benchmark.json)、[755 秒视频前 120 秒效率数据](../samples/efficiency-bv1r119.json)、[0.3.0 功能实测](../samples/features-0.3.json)、[0.3.1 弹幕实测](../samples/danmaku-0.3.1.json)、[0.3.2 字幕样式实测](../samples/subtitle-style-0.3.2.json)。
-- 源码：`backend/settings.py`、`backend/asr.py`、`backend/separate.py`、`backend/diarize.py`、`backend/danmaku.py`、`backend/streaming.py`、`backend/pipeline.py`、`backend/tts.py`、`extension/core.js`、`desktop/adapter.js`、`extension/content.js`、`extension/background.js`、`scripts/download_models.py`。
+- [实测摘要](../samples/stream-259-summary.json)、[回听 QA](../samples/stream-259-qa.json)、[Turbo 基准](../samples/turbo-benchmark.json)、[755 秒视频前 120 秒效率数据](../samples/efficiency-bv1r119.json)、[0.3.0 功能实测](../samples/features-0.3.json)、[0.3.1 弹幕实测](../samples/danmaku-0.3.1.json)、[0.3.2 字幕样式实测](../samples/subtitle-style-0.3.2.json)、[0.3.3 切块修复回归](../samples/stream-seam-fix-0.3.3.json)、[0.3.4 英语口音实测](../samples/accent-voices-0.3.4.json)。
+- 源码：`backend/settings.py`、`backend/asr.py`、`backend/separate.py`、`backend/diarize.py`、`backend/danmaku.py`、`backend/streaming.py`、`backend/pipeline.py`、`backend/tts.py`、`backend/jobs.py`、`extension/core.js`、`desktop/adapter.js`、`extension/content.js`、`extension/background.js`、`scripts/download_models.py`。

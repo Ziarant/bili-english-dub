@@ -19,6 +19,19 @@ ASR_PROVIDERS = ("local", "cloud")
 BACKGROUND_MODES = ("off", "side_channel", "demucs")
 DIARIZATION_MODES = ("off", "auto")
 DANMAKU_MODES = ("off", "bilingual", "replace")
+TTS_ACCENTS = ("clone", "en-US", "en-GB")
+TTS_GENDERS = ("female", "male")
+
+
+def normalize_accent(value) -> str | None:
+    text = str(value or "").strip().lower()
+    if text == "clone":
+        return "clone"
+    if text == "en-us":
+        return "en-US"
+    if text == "en-gb":
+        return "en-GB"
+    return None
 
 
 def _as_bool(value, default: bool = False) -> bool:
@@ -54,6 +67,9 @@ def capabilities() -> dict:
         "demucsModule": demucs_module,
         "demucsWeights": demucs_weights,
         "polyvoice": polyvoice_module and polyvoice_weights,
+        "edgeTts": _module_installed("edge_tts"),
+        "ttsAccents": list(TTS_ACCENTS),
+        "ttsGenders": list(TTS_GENDERS),
         "polyvoiceModule": polyvoice_module,
         "polyvoiceWeights": polyvoice_weights,
     }
@@ -73,6 +89,10 @@ def defaults() -> dict:
     danmaku_mode = env.get("BILI_DUB_DANMAKU_MODE", "off").strip().lower()
     if danmaku_mode not in DANMAKU_MODES:
         danmaku_mode = "off"
+    tts_accent = normalize_accent(env.get("BILI_DUB_TTS_ACCENT", "clone")) or "clone"
+    tts_gender = env.get("BILI_DUB_TTS_GENDER", "female").strip().lower()
+    if tts_gender not in TTS_GENDERS:
+        tts_gender = "female"
     return {
         "version": 1,
         "asr": {
@@ -94,6 +114,7 @@ def defaults() -> dict:
             "y": 0.68,
         },
         "danmaku": {"mode": danmaku_mode},
+        "tts": {"accent": tts_accent, "gender": tts_gender},
     }
 
 
@@ -161,6 +182,16 @@ def _merge_known(raw, base: dict) -> dict:
         mode = str(raw_danmaku.get("mode") or "").strip().lower()
         if mode in DANMAKU_MODES:
             result["danmaku"]["mode"] = mode
+    raw_tts = raw.get("tts") if isinstance(raw.get("tts"), dict) else None
+    if raw_tts is not None:
+        if "accent" in raw_tts:
+            accent = normalize_accent(raw_tts.get("accent"))
+            if accent:
+                result["tts"]["accent"] = accent
+        if "gender" in raw_tts:
+            gender = str(raw_tts.get("gender") or "").strip().lower()
+            if gender in TTS_GENDERS:
+                result["tts"]["gender"] = gender
     return result
 
 

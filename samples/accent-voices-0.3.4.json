@@ -1,0 +1,80 @@
+{
+  "version": "0.3.4",
+  "testedAt": "2026-12-19",
+  "feature": "Choice of original-voice clone (default), US English, or UK English, with female/male voice presets",
+  "settings": {
+    "tts.accent": ["clone", "en-US", "en-GB"],
+    "tts.gender": ["female", "male"],
+    "defaults": {"accent": "clone", "gender": "female"},
+    "env": {"BILI_DUB_TTS_ACCENT": "clone", "BILI_DUB_TTS_GENDER": "female"}
+  },
+  "voice_mapping": {
+    "en-US/female": {"voice": "en-US-AriaNeural", "label": "美音 · 女声（Aria）"},
+    "en-US/male": {"voice": "en-US-GuyNeural", "label": "美音 · 男声（Guy）"},
+    "en-GB/female": {"voice": "en-GB-SoniaNeural", "label": "英音 · 女声（Sonia）"},
+    "en-GB/male": {"voice": "en-GB-RyanNeural", "label": "英音 · 男声（Ryan）"}
+  },
+  "implementation": {
+    "engine": "EdgeTTSEngine (subclass of VoiceCloneEngine in backend/tts.py)",
+    "dependency": "edge-tts==7.4.2",
+    "network": "online Microsoft Edge neural TTS; text is the English translation only",
+    "audio_path": "Edge TTS mp3 -> FFmpeg 24k mono wav",
+    "clone_unchanged": true,
+    "tradeoff": "US/UK presets do not clone the original speaker's timbre; they use a standard online voice to guarantee the chosen accent. 'clone' keeps Chatterbox and the original speaker reference."
+  },
+  "cache_fingerprint_fix": {
+    "problem": "Job dedupe key contained only video/range fields, so changing accent settings could return an old cached clone job (observed through the extension: switching to US and clicking generate immediately showed the old 30s job).",
+    "fix": "jobs.settings_fingerprint() now hashes ASR provider/base/model/fallback, background_mode, diarization_mode, tts.accent and tts.gender; API key and display-only settings (subtitles/danmaku style) are excluded.",
+    "verified": "US job j-061a9fed was created with force=true; after switching to en-GB/male the same request with force=false created a new job j-def362c1."
+  },
+  "e2e": {
+    "us": {
+      "job": "j-061a9fed",
+      "status": "done",
+      "duration": 20.0,
+      "cues": 2,
+      "failedSegments": 0,
+      "ttsDevice": "edge",
+      "engine": "Edge TTS",
+      "accent": "en-US",
+      "voiceLabel": "美音 · 女声（Aria）",
+      "referenceMode": "accent",
+      "referenceStart": null,
+      "referenceEnd": null,
+      "similarity": null,
+      "similarityApplicable": false,
+      "diarization": {"mode": "auto", "enabled": false, "reason": "accent_mode"}
+    },
+    "uk": {
+      "job": "j-def362c1",
+      "status": "done",
+      "duration": 20.0,
+      "cues": 2,
+      "failedSegments": 0,
+      "ttsDevice": "edge",
+      "engine": "Edge TTS",
+      "accent": "en-GB",
+      "voiceLabel": "英音 · 男声（Ryan）",
+      "referenceMode": "accent",
+      "referenceStart": null,
+      "referenceEnd": null,
+      "similarity": null,
+      "similarityApplicable": false,
+      "diarization": {"mode": "auto", "enabled": false, "reason": "accent_mode"}
+    },
+    "ui_test": {
+      "browser": "Playwright Chromium with unpacked MV3 extension",
+      "initial": {"accent": "clone", "gender": "female", "genderSelectorDisabled": true},
+      "saved_via_ui": {"accent": "en-US", "gender": "female"},
+      "backend_persisted": true,
+      "gender_selector_enabled_after_accents": true,
+      "hint_present": "美音/英音使用 Edge 在线神经语音（需联网，不再克隆原说话人音色）；原声克隆保持原片音色。"
+    }
+  },
+  "unit_tests": 42,
+  "notes": [
+    "Accent presets require network access. If Edge TTS fails, the existing per-cue retry/skip behavior applies; choose 原声克隆 for fully local synthesis.",
+    "Only English translation text is sent to Edge TTS; no source audio or API key is sent.",
+    "No audio, subtitle cue text or video content is included in this public metrics file."
+  ]
+}

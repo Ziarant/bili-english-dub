@@ -2,7 +2,7 @@
 
 把 B 站视频的语音替换成英语配音，并叠加英文字幕。支持官方 Windows 客户端注入和 Chrome 扩展。识别、翻译和音色克隆在本机完成，只下载音频轨；ASR 可切换到 OpenAI 兼容的云端端点。
 
-当前版本：0.3.3 · Windows 10/11 · RTX 3060 12GB 实测 · MIT License
+当前版本：0.3.4 · Windows 10/11 · RTX 3060 12GB 实测 · MIT License
 
 ## 功能
 
@@ -12,6 +12,7 @@
 - 批量机器翻译与 Chatterbox Turbo 零样本音色克隆；可选 Demucs 人声/伴奏分离和 polyvoice 说话人区分（实验）。
 - 弹幕翻译（实验）：可选关闭、原文后追加英文（双语）或仅显示英文；在 B 站播放器实时生效。
 - 英文字幕样式（0.3.2）：可直接拖动视频上的英文字幕调整位置；可调字号、颜色、深色底、恢复默认样式，设置自动保存。
+- 英语口音（0.3.4）：设置可选原声克隆（默认）、美音或英音，并可选女声/男声；美音/英音使用 Edge 在线神经语音，不再克隆原说话人音色。
 - 设置保存在后端 `runtime/settings.json`；英文字幕可显示或隐藏；后端启动时预加载模型并跨任务复用。
 
 不含 B 站视频、成片、截图、字幕原文和运行数据；公开的只有代码、文档和聚合指标。
@@ -39,6 +40,8 @@ RTF 是生成时间除以音频时长，越小越快。0.2.1 的启动预热与�
 0.3.2 字幕样式实测：Chromium 扩展中 30 秒预览字幕显示后，字号从 24.85px 实时调到 37.28px（150%）、颜色改为 `#FFD400`、关闭底色即时生效；用 CDP 真实鼠标事件把字幕从中心 (50%, 68%) 拖到 (30%, 28%)，位置读数、画面中心与后端 x/y 一致；点「恢复默认样式」后回到 24.85px、白色、有底色、中心 (50%, 68%)。全新 profile 重载后，保存的 120% 字号、绿色、无底色、位置 (25%, 30%) 在字幕显示时正确应用。桌面客户端已加载 0.3.2 新界面并只读确认样式控件存在。详见 [samples/subtitle-style-0.3.2.json](samples/subtitle-style-0.3.2.json)。
 
 0.3.3 切块修复：最近任务 `j-0650047e`（8 块 / 29 句，英文字幕无中文、失败 0）暴露出跨块句重复——同一句在块 2 结尾和块 3 开头各出现一次。根因是带 1.2 秒上下文的 ASR 句被先裁剪后用裁剪时间判断中点，两块都留下了句尾；修复后会在上下文窗口内把块尾延到跨块句句尾，并用未裁剪原始中点归属句子。同视频同起点真实回归 `j-9d9fcd15`：8 块 / 24 句 / 116.8 秒，7 个块边界连续词重叠均为 0，运行日志观测到一次块尾延后 1.17 秒；该次回归有 1 句 TTS 失败被跳过，且音乐密集块的 ASR 分段波动使句数与旧任务不同（不是重复 Bug）。原任务排查未发现中文 cue、失败句或侧声道中文语音；块 5 开头为无语音音乐、块 7 为英文歌。详见 [samples/stream-seam-fix-0.3.3.json](samples/stream-seam-fix-0.3.3.json)。
+
+0.3.4 英语口音：设置新增「英语口音」（原声克隆 / 美音 US / 英音 UK）和「合成声音」（女声 / 男声）。原声克隆沿用 Chatterbox 与原说话人参考；美音/英音改用 Edge TTS 7.4.2 的 Aria / Guy / Sonia / Ryan 神经语音，不再克隆原音色（需联网），可以明确选到美音或英音。真实预览 `j-061a9fed` 美音女声（Aria）2 句 / 0 失败，`ttsDevice=edge`、`similarity=null`；切到英音男声后**不传 force** 的同一请求新建 `j-def362c1`（Ryan）2 句 / 0 失败，验证了设置变化会让任务缓存失效（此前缓存键不含口音设置，会复用旧的原声克隆任务）。详见 [samples/accent-voices-0.3.4.json](samples/accent-voices-0.3.4.json)。
 
 ## 环境
 
@@ -76,7 +79,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-如果 `chatterbox-tts` 把 torch 换成了 CPU 版，请重新安装对应的 CUDA wheel。模型目录为 `models/chatterbox-turbo/`（默认引擎，约 2.9GB）、`models/chatterbox/`（Multilingual 回退，约 3.2GB）、`models/faster-whisper-turbo/`（ASR，约 1.55GB）、`models/demucs/`（htdemucs，约 84MB）和 `models/polyvoice/`（两个 ONNX 模型，约 8.4MB）。`requirements.txt` 已包含 `demucs-infer` 与 `polyvoice`，可选功能仅在设置中选中时加载。ASR 基座模型默认从 ModelScope 获取；用 `--set demucs --set diarization` 可单独下载后两项。`--source huggingface` 可选，但在当前网络未验证。
+如果 `chatterbox-tts` 把 torch 换成了 CPU 版，请重新安装对应的 CUDA wheel。模型目录为 `models/chatterbox-turbo/`（默认引擎，约 2.9GB）、`models/chatterbox/`（Multilingual 回退，约 3.2GB）、`models/faster-whisper-turbo/`（ASR，约 1.55GB）、`models/demucs/`（htdemucs，约 84MB）和 `models/polyvoice/`（两个 ONNX 模型，约 8.4MB）。`requirements.txt` 已包含 `demucs-infer`、`polyvoice` 与 `edge-tts`（美音/英音），可选功能仅在设置中选中时加载。ASR 基座模型默认从 ModelScope 获取；用 `--set demucs --set diarization` 可单独下载后两项。`--source huggingface` 可选，但在当前网络未验证。
 
 ## 使用
 
@@ -109,6 +112,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-bili-dub
 | 背景音 | 侧声道（默认，最快）；Demucs 人声/伴奏分离（需 GPU，较慢；用分离出的 vocals 识别、伴奏作背景）；关闭背景。 |
 | 说话人区分 | 关闭（默认）或自动（polyvoice，实验）。检测到多个说话人且每人语音足够长时，为每人缓存参考音色并在句间切换；语音不足的说话人使用主音色；超过 20 分钟回退单音色。 |
 | 显示英语字幕 | 控制字幕叠层。操作区的「隐藏英文字幕 / 显示英文字幕」即时切换并保存。隐藏不影响 SRT 下载；显示时可直接拖动字幕调整位置。 |
+| 英语口音 | 原声克隆（默认）/ 美音（US）/ 英音（UK）。美音/英音使用 Edge 在线神经语音，需联网且不再克隆原说话人音色。 |
+| 合成声音 | 女声 / 男声；用于美音或英音（对应 Aria/Guy 与 Sonia/Ryan），原声克隆时不可选。 |
 | 字幕样式 | 字号 60%–180%、文字颜色（#RRGGBB）、是否显示半透明深色底，以及「恢复默认样式」。可直接在视频画面上拖动英文字幕；位置和样式会自动保存，重载后恢复。 |
 | 弹幕翻译 | 关闭（默认）/ 原文后追加英文（双语，显示为「原文 \| English」）/ 替换为英文。翻译请求发往已配置的翻译服务，后端内存缓存 2000 条。只处理 B 站播放器 DOM 弹幕；画布、高级/SVG 弹幕和烧录字幕不处理。 |
 
@@ -148,6 +153,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop-bili-dub.
 | `BILI_DUB_LLM_BASE_URL`、`_API_KEY`、`_MODEL` | 空 | OpenAI 兼容翻译接口的 `/v1` 根地址、密钥、模型名 |
 | `BILI_DUB_GLOSSARY_FILE` | `runtime/glossary.json` | `source_fixes` 纠错与 `terms` 术语保护；示例见 [config/glossary.kpl.example.json](config/glossary.kpl.example.json) |
 | `BILI_DUB_MODELS_DIR` | `models` | 模型根目录 |
+| `BILI_DUB_TTS_ACCENT`、`BILI_DUB_TTS_GENDER` | `clone`、`female` | 英语口音默认值（`clone`/`en-US`/`en-GB`）与合成声音（`female`/`male`） |
 | `BILI_DUB_TURBO_DIR`、`BILI_DUB_CHATTERBOX_DIR`、`BILI_DUB_WHISPER_DIR` | 各自 `models/*` 子目录 | 单独覆盖模型目录 |
 | `BILI_DUB_DEMUCS_DIR`、`BILI_DUB_POLYVOICE_DIR` | `models/demucs`、`models/polyvoice` | 分离/说话人模型目录 |
 | `BILI_DUB_SETTINGS_FILE` | `runtime/settings.json` | 界面设置保存位置 |
@@ -205,7 +211,7 @@ $job.id
 
 `GET /api/settings` 返回 `asr`（不含 `api_key`，只有 `api_key_set`）、`background_mode`、`diarization_mode`、`subtitles`、`danmaku.mode` 与 `capabilities`（Demucs/polyvoice 模块和权重是否可用）。`PUT /api/settings` 接受同样结构的部分更新：`asr.api_key` 只有传新值才覆盖已保存的 key，`asr.clear_api_key=true` 清除；`asr.provider=cloud` 时校验 Base URL 与模型名。设置写入 `runtime/settings.json`。结果的 `backgroundMode`、`diarization`、`speakers` 记录所选增强；开启多说话人时 `cues[].speaker` 和 `speakers[].label` 标注说话人。
 
-`subtitles` 包含 `show`、`font_scale`（0.6–1.8）、`color`（`#RRGGBB`）、`background`（布尔）、`x`（0.08–0.92）与 `y`（0.06–0.94）。`x/y` 是字幕叠层中心相对视频画面的归一化位置；越界数值会夹到范围，非法颜色、非有限数会忽略，只更新 `show` 不会重置样式。字幕宽度会随位置自动限制，避免贴边时超出播放器。
+`subtitles` 包含 `show`、`font_scale`（0.6–1.8）、`color`（`#RRGGBB`）、`background`（布尔）、`x`（0.08–0.92）与 `y`（0.06–0.94）。`x/y` 是字幕叠层中心相对视频画面的归一化位置；越界数值会夹到范围，非法颜色、非有限数会忽略，只更新 `show` 不会重置样式。字幕宽度会随位置自动限制，避免贴边时超出播放器。`tts` 包含 `accent`（`clone` / `en-US` / `en-GB`）与 `gender`（`female` / `male`）；原声克隆时 `gender` 被忽略。`GET/PUT /api/settings` 返回/接受这两个字段；影响输出的设置（ASR、背景模式、说话人区分、口音/性别）会进入任务去重指纹，改变后相同视频/范围也会生成新任务。
 
 `POST /api/danmaku/translate` 接受 `{"texts":["..."]}`（最多 20 条、每条最多 300 字），返回与输入等长的 `translations`、`translated`、`cached` 和 `provider`。纯英文/数字/符号原样返回；中文、日文、韩文分组调用现有翻译器，按原文去重并使用内存 LRU 缓存（2000 条）。超限或类型错误返回 400，翻译服务失败返回 502；前端会缓存已翻译文本并冷却重试。弹幕文本会发往当前翻译服务，不写入任务记录。
 
@@ -244,7 +250,7 @@ config/          术语表示例
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-38 项离线单元测试通过，不需要 GPU 或模型（新增流式切块边界延展/跨块去重回归；此前的字幕样式范围夹取/持久化、弹幕设置持久化、分组去重与缓存、请求校验、设置密钥脱敏、云 ASR mock、混音模式、说话人 turn 分配与参考拼接、TTS 多参考切换仍覆盖）。端到端结果与原始数据见 [samples/README.md](samples/README.md)、[259 秒滚动摘要](samples/stream-259-summary.json)、[回听 QA](samples/stream-259-qa.json)、[Turbo 基准](samples/turbo-benchmark.json)、[0.3.0 功能实测](samples/features-0.3.json)、[0.3.1 弹幕实测](samples/danmaku-0.3.1.json) 和 [0.3.2 字幕样式实测](samples/subtitle-style-0.3.2.json) 和 [0.3.3 切块修复回归](samples/stream-seam-fix-0.3.3.json)。
+42 项离线单元测试通过，不需要 GPU 或模型（新增口音设置持久化/引擎映射/Edge 合成 mock/任务缓存指纹测试，以及流式切块边界延展/跨块去重回归；此前的字幕样式范围夹取/持久化、弹幕设置持久化、分组去重与缓存、请求校验、设置密钥脱敏、云 ASR mock、混音模式、说话人 turn 分配与参考拼接、TTS 多参考切换仍覆盖）。端到端结果与原始数据见 [samples/README.md](samples/README.md)、[259 秒滚动摘要](samples/stream-259-summary.json)、[回听 QA](samples/stream-259-qa.json)、[Turbo 基准](samples/turbo-benchmark.json)、[0.3.0 功能实测](samples/features-0.3.json)、[0.3.1 弹幕实测](samples/danmaku-0.3.1.json) 和 [0.3.2 字幕样式实测](samples/subtitle-style-0.3.2.json) 、[0.3.3 切块修复回归](samples/stream-seam-fix-0.3.3.json) 和 [0.3.4 英语口音实测](samples/accent-voices-0.3.4.json)。
 
 ## 已知限制
 
@@ -259,6 +265,7 @@ config/          术语表示例
 - 弹幕翻译只处理 `.bili-danmaku-x-dm` 且带直接文本的播放器 DOM 弹幕；高级/SVG 弹幕、画布渲染弹幕和烧录字幕不处理。翻译需联网，原文会先短暂显示；英文译文通常更宽，可能与相邻弹幕重叠，滚动动画会按宽度延展终点但速度略变。B 站复用 DOM 节点时已做重新检测与重译，仍属实验功能；译文质量取决于翻译服务。桌面端 0.3.1 的弹幕翻译实际联动在 Chromium 扩展验证，桌面端仅只读确认新界面和弹幕 DOM 结构。
 - 英文字幕拖动和样式只作用于英语叠层，不能移动或去除视频里烧录的中文字幕/原播放器字幕；拖动需要在一条英文字幕正在显示时操作（可暂停在字幕上再拖动）。目前不支持每句单独样式、描边颜色或自定义边框；极靠边时长译文会自动换行。桌面客户端 0.3.2 已加载新界面并只读确认控件，拖动/字号/颜色/底色的实际交互在 Chromium 扩展验证（测试时桌面客户端正被使用）。
 - 流式切块边界修复仍受 1.2 秒上下文限制：极长句尾超出窗口可能被截断但不会重复；音乐/歌声重的片段 ASR 分段和偶发单句 TTS 跳过会随窗口/运行略有波动（0.3.3 全量回归出现 1 次 TTS 跳过与句数变化，不是重复 Bug）。切块本身不会主动恢复原中文音频；本次排查未发现中文 cue、失败句或侧声道中文语音。若画面看到中文，更可能来自 B 站原生 CC/弹幕或烧录字幕，英语叠层与切块修复不负责替换这些。
+- 美音/英音（0.3.4）使用 Edge 在线 TTS，需联网；它们用标准英文声音而不保留原说话人音色，不能与「原声克隆」同时得到。Edge 服务不可用时按现有单句重试/跳过逻辑处理；需要完全离线或原音色请选「原声克隆」。发送给 Edge TTS 的只有英文字幕文本，不发送源音频或 API key；声纹余弦不适用于口音预设（结果 `similarity` 为 `null`，任务日志显示所用口音）。
 - Chrome 扩展在 Playwright Chromium 中验证，未上架商店。
 
 ## 隐私与版权

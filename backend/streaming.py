@@ -17,7 +17,7 @@ import soundfile as sf
 
 from . import asr as asr_provider, bili, config, diarize, media, separate, settings, transcribe, translate
 from .pipeline import PipelineError
-from .tts import TTSError, VoiceCloneEngine, get_shared_engine
+from .tts import TTSError, VoiceCloneEngine, get_tts_engine
 
 
 SR = 24000
@@ -288,6 +288,8 @@ def run_stream_session(
     job_asr = job_settings["asr"]
     bg_mode = job_settings["background_mode"]
     diar_mode = job_settings["diarization_mode"]
+    tts_cfg = job_settings.get("tts") or {}
+    accent = str(tts_cfg.get("accent") or "clone")
     progress("preparing", 2, "解析视频信息与音频流…")
     meta = bili.resolve_video(bvid, page, cookies, request.get("url"))
     video_duration = float(meta.get("duration") or 0.0)
@@ -381,7 +383,7 @@ def run_stream_session(
     log(f"整段音频就绪: {clip_len:.1f}s；开始按块预生成（首块目标约 {config.STREAM_FIRST_TARGET:.0f}s，之后约 {config.STREAM_TARGET:.0f}s）")
 
     speaker_info: dict = {"enabled": False, "num_speakers": 1, "turns": []}
-    if diar_mode == "auto":
+    if diar_mode == "auto" and accent == "clone":
         progress(
             "preparing", 7, "分析说话人（polyvoice）…",
             result=result, meta=meta_public,
@@ -409,8 +411,15 @@ def run_stream_session(
                 "enabled": False,
                 "error": str(exc)[:220],
             }
+    elif diar_mode == "auto":
+        result["diarization"] = {
+            "mode": diar_mode,
+            "enabled": False,
+            "reason": "accent_mode",
+        }
 
     engine: VoiceCloneEngine | None = None
+    accent_mode = False
     reference_ready = False
     ref_abs_start = ref_abs_end = 0.0
     use_multi = False
@@ -563,22 +572,36 @@ def run_stream_session(
                     publish(
                         result, "streaming",
                         int(4 + 94 * cursor / clip_len),
-                        "加载更快的英语语音引擎（Turbo）…",
+                        "加载更快的英语语音引擎（Turbo）…"
+                        if accent == "clone" else "加载英语口音语音…",
                     )
-                    engine = get_shared_engine()
+                    engine = get_tts_engine(tts_cfg, log=log)
                     engine.log = log
                     engine.load()
+                    accent_mode = engine.backend == "edge"
                     result["ttsDevice"] = engine.device
                     result["voice"] = {
-                        "backend": f"{engine.engine_name} (zero-shot voice clone)",
+                        "backend": (
+                            f"{engine.engine_name} ({engine.voice_label})"
+                            if accent_mode else f"{engine.engine_name} (zero-shot voice clone)"
+                        ),
                         "engine": engine.engine_name,
                         "device": engine.device,
+                        "accent": engine.accent if accent_mode else "clone",
+                        "voiceLabel": engine.voice_label if accent_mode else None,
                         "referenceStart": None,
                         "referenceEnd": None,
-                        "referenceMode": "single",
+                        "referenceMode": "accent" if accent_mode else "single",
                         "speakers": 1,
                         "similarity": 0.0,
+                        "similarityApplicable": not accent_mode,
                     }
+                if not reference_ready and accent_mode:
+                    reference_ready = True
+                    log(
+                        f"英语口音: {engine.voice_label}（Edge 在线语音；"
+                        "跳过原声参考与多说话人音色）"
+                    )
                 if not reference_ready:
                     min_ref = 5.3 if engine.backend == "turbo" else 2.5
                     if (
@@ -849,7 +872,7 @@ def run_stream_session(
             result["timeStretchedSegments"] = total_stretch
             result["truncatedSegments"] = total_truncated
             if sims and result.get("voice"):
-                result["voice"]["similarity"] = round(float(np.mean(sims)), 4)
+                result["voice"]["similarity"] = None if accent_mode else round(float(np.mean(sims)), 4)
                 result["voice"]["samples"] = len(sims)
             if use_multi and speaker_summary:
                 for entry in speaker_summary:
@@ -884,7 +907,7 @@ def run_stream_session(
         result["elapsedSeconds"] = round(time.time() - session_t0, 1)
         result["blocksCount"] = len(result["blocks"])
         if sims and result.get("voice"):
-            result["voice"]["similarity"] = round(float(np.mean(sims)), 4)
+            result["voice"]["similarity"] = None if accent_mode else round(float(np.mean(sims)), 4)
             result["voice"]["samples"] = len(sims)
         if use_multi and speaker_summary:
             for entry in speaker_summary:
@@ -898,10 +921,16 @@ def run_stream_session(
         (workdir / "result.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        if accent_mode and result.get("voice"):
+            similarity_text = f"英语口音 {engine.voice_label}（非音色克隆）"
+        else:
+            similarity_text = (
+                f"平均音色相似度 "
+                f"{result['voice']['similarity'] if result.get('voice') else 0:.3f}"
+            )
         log(
             f"流式完成: {len(result['blocks'])} 块 / {result['segments']} 句，"
-            f"总耗时 {result['elapsedSeconds']:.1f}s，"
-            f"平均音色相似度 {result['voice']['similarity'] if result.get('voice') else 0:.3f}，"
+            f"总耗时 {result['elapsedSeconds']:.1f}s，{similarity_text}，"
             f"跳过 {failed_count} 句"
         )
         progress(
