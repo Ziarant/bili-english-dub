@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bili English Dub</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="popup">
+    <header class="hero">
+      <div class="mark">EN</div>
+      <div>
+        <div class="eyebrow">BILIBILI ENGLISH DUB</div>
+        <h1>英语配音</h1>
+      </div>
+    </header>
+    <p class="lead">打开任意 B 站视频页，在播放器右上角点击「英语配音」，或右键视频开始。字幕与配音会随播放进度同步。</p>
+    <section class="card">
+      <div class="row">
+        <span class="status-dot" id="dot"></span>
+        <span id="status">正在检查本地引擎…</span>
+      </div>
+      <div class="device" id="device"></div>
+    </section>
+    <label class="field">
+      <span>本地后端地址</span>
+      <input id="backend" type="url" spellcheck="false" placeholder="http://127.0.0.1:8766">
+    </label>
+    <div class="buttons">
+      <button id="save" class="primary">保存并检查</button>
+      <button id="reset" class="secondary">恢复默认</button>
+    </div>
+    <p class="hint" id="hint">本地后端只监听 127.0.0.1。登录 Cookie 仅发送给本机后端，用来下载当前视频的音频轨。</p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

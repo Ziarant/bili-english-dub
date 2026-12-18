@@ -1,0 +1,18 @@
+{
+  "source_fixes": {
+    "A技": "AG",
+    "KP要": "KPL",
+    "宝籍赛": "保级赛",
+    "英雄职要求": "英雄池要求"
+  },
+  "terms": {
+    "AG超玩会": "AG",
+    "AG": "AG",
+    "KPL": "KPL",
+    "BA黑凤梨": "BA Black Pineapple",
+    "一诺": "Yinuo",
+    "全局BP": "Global BP",
+    "保级赛": "relegation matches",
+    "26连败": "26-game losing streak"
+  }
+}

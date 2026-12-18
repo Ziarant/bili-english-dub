@@ -1,0 +1,16 @@
+{
+  "jobId": "j-2d63ba73",
+  "duration": 259.088,
+  "blocks": 9,
+  "cues": 40,
+  "expectedWords": 389,
+  "heardWords": 385,
+  "edits": 31,
+  "wer": 0.0797,
+  "similarity": 0.7293,
+  "elapsed": 102.4,
+  "rtf": 0.395,
+  "failedSegments": 0,
+  "truncatedSegments": 3,
+  "stretchedSegments": 21
+}

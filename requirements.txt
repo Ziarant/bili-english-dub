@@ -1,0 +1,11 @@
+# Core runtime for Bili English Dub (Python 3.12, Windows).
+# For GPU, install the matching CUDA wheels of torch/torchaudio (tested: 2.6.0+cu126)
+# from https://mirrors.nju.edu.cn/pytorch/whl/cu126/ before the packages below.
+chatterbox-tts==0.1.7
+faster-whisper==1.2.1
+fastapi>=0.110
+uvicorn[standard]>=0.27
+python-multipart>=0.0.9
+soundfile>=0.12
+requests>=2.31
+yt-dlp>=2026.12.12

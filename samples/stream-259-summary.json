@@ -1,0 +1,116 @@
+{
+  "project": "Bili English Dub",
+  "version": "0.2.0",
+  "testedAt": "2026-12-18",
+  "video": {
+    "bvid": "BV1wRC9z7Ebf",
+    "url": "https://www.bilibili.com/video/BV1wRC9z7Ebf",
+    "durationSeconds": 259.088
+  },
+  "mode": "stream=true, start=0, to end of video",
+  "hardware": "Windows, NVIDIA GeForce RTX 3060 12GB, CUDA",
+  "metrics": {
+    "duration": 259.088,
+    "clipStart": 0.0,
+    "clipEnd": 259.088,
+    "segments": 40,
+    "failedSegments": 0,
+    "timeStretchedSegments": 21,
+    "truncatedSegments": 3,
+    "elapsedSeconds": 102.4,
+    "blocksCount": 9,
+    "streaming": true,
+    "complete": true,
+    "voice": {
+      "backend": "Chatterbox Turbo (zero-shot voice clone)",
+      "engine": "Chatterbox Turbo",
+      "device": "cuda",
+      "referenceStart": 13.33,
+      "referenceEnd": 22.12,
+      "similarity": 0.7293,
+      "referenceDuration": 8.79,
+      "samples": 40
+    },
+    "ttsDevice": "cuda",
+    "asrDevice": "cuda",
+    "sourceLanguage": "zh",
+    "targetLanguage": "en",
+    "background": "side-channel"
+  },
+  "blocks": [
+    {
+      "index": 0,
+      "start": 0.0,
+      "end": 28.775,
+      "duration": 28.775,
+      "segments": 3
+    },
+    {
+      "index": 1,
+      "start": 28.775,
+      "end": 60.2,
+      "duration": 31.425,
+      "segments": 7
+    },
+    {
+      "index": 2,
+      "start": 60.2,
+      "end": 86.875,
+      "duration": 26.675,
+      "segments": 5
+    },
+    {
+      "index": 3,
+      "start": 86.875,
+      "end": 122.6,
+      "duration": 35.725,
+      "segments": 6
+    },
+    {
+      "index": 4,
+      "start": 122.6,
+      "end": 152.925,
+      "duration": 30.325,
+      "segments": 6
+    },
+    {
+      "index": 5,
+      "start": 152.925,
+      "end": 181.5,
+      "duration": 28.575,
+      "segments": 4
+    },
+    {
+      "index": 6,
+      "start": 181.5,
+      "end": 210.875,
+      "duration": 29.375,
+      "segments": 3
+    },
+    {
+      "index": 7,
+      "start": 210.875,
+      "end": 244.8,
+      "duration": 33.925,
+      "segments": 5
+    },
+    {
+      "index": 8,
+      "start": 244.8,
+      "end": 259.088,
+      "duration": 14.288,
+      "segments": 1
+    }
+  ],
+  "qa": {
+    "expectedWords": 389,
+    "heardWords": 385,
+    "edits": 31,
+    "wer": 0.0797,
+    "note": "Back-transcription self-check by faster-whisper; not a human listening test."
+  },
+  "notes": [
+    "Per-block times and voice metrics are available in runtime logs locally; not included here.",
+    "Audio, video frames, screenshots, subtitle source text and raw transcripts are intentionally not published in this repository."
+  ]
+}

@@ -1,0 +1,152 @@
+# Operations
+
+## Prerequisites (tested)
+
+- Windows 10/11 x64, Python **3.12**, Node.js **22+** (only for desktop CDP bridge), FFmpeg (`C:\ffmpeg\bin\ffmpeg.exe` or PATH).
+- Official Bilibili Windows client **1.10.0.2235** in a standard install path (`E:\Program Files\哔哩哔哩\bilibili\哔哩哔哩.exe`, `C:\...` or `D:\...`) for the desktop path; or Chrome/Chromium for the extension.
+- NVIDIA GPU with **12GB VRAM** tested on RTX 3060. CUDA PyTorch 2.6.0+cu126, torchaudio 2.6.0+cu126. CPU fallback exists via `BILI_DUB_DEVICE=cpu` but is very slow.
+- ~12GB free disk (models ~7.7GB + CUDA/Python env); network for pip/models and default Edge translation. Bilibili login cookies may be needed for some videos.
+
+## Install
+
+Run from the repo root in PowerShell:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -U pip
+
+# CUDA PyTorch wheels (tested 2.6.0+cu126). If your network cannot reach it,
+# use a trusted mirror or install a CUDA build matching your driver.
+.\.venv\Scripts\python.exe -m pip install "torch==2.6.0+cu126" "torchaudio==2.6.0+cu126" --index-url https://download.pytorch.org/whl/cu126
+
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts\download_models.py          # all three model sets from ModelScope
+# or: --set turbo --set whisper (minimum); --check (verify only)
+
+.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+.\.venv\Scripts\python.exe .\skills\bili-english-dub\scripts\check_env.py
+```
+
+If Hugging Face is reachable in your network, `scripts/download_models.py --source huggingface` is available; ModelScope is the verified path. If pip replaces CUDA torch with a CPU build, reinstall the matching CUDA wheel and confirm `torch.cuda.is_available()` is True.
+
+Model directories and roles:
+
+- `models/chatterbox-turbo` — ResembleAI/chatterbox-turbo, ~2.9GB; default fast English engine.
+- `models/chatterbox` — ResembleAI/chatterbox, ~3.2GB; optional Multilingual fallback (`BILI_DUB_TTS=multilingual`), better timbre in the earlier 45s test but slower.
+- `models/faster-whisper-turbo` — faster-whisper large-v3-turbo (~1.55GB), ASR.
+
+Model location overrides: `BILI_DUB_TURBO_DIR`, `BILI_DUB_CHATTERBOX_DIR`, `BILI_DUB_WHISPER_DIR`.
+
+## Run
+
+```powershell
+# Desktop (backend + bridge; first run may restart Bilibili with local debug port 9229)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-bili-dub.ps1
+
+# Backend only
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-backend.ps1
+
+# Bridge only (backend must already run)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-bridge.ps1
+
+# Stop backend + bridge, keep Bilibili open
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\stop-bili-dub.ps1
+```
+
+`start-bili-dub.ps1` clears `ELECTRON_RUN_AS_NODE`, starts backend 8766 + bridge, locates Bilibili in standard paths (or a running process path), and restarts it with `--remote-debugging-port=9229 --remote-allow-origins=* --no-sandbox` if needed. It does not modify `app.asar`. If the client was already running without the port and `-KeepBilibili` is passed, startup fails instead of restarting it.
+
+Logs: `runtime/logs/launcher.log`, `backend.out.log`, `backend.err.log`, `bridge.out.log`, `bridge.err.log`, `bridge-status.json`. Never publish runtime logs (titles, cookies in requests, transcripts).
+
+### Chrome extension
+
+1. Run `scripts/start-backend.ps1` (backend only).
+2. `chrome://extensions` → enable Developer mode → Load unpacked → select repo `extension/`.
+3. Open a Bilibili video page and refresh it after installing/updating the extension. Use the toolbar popup to confirm backend URL `http://127.0.0.1:8766` and health.
+4. Stable Chrome/Edge require the Load unpacked UI; command-line side-loading is for Playwright Chromium/Chrome for Testing. Extension worker fetches HTTPS→localhost audio and returns blob URLs because the HTTPS page cannot fetch http://127.0.0.1 audio directly in this setup.
+
+### Using the panel
+
+- Stream ranges (long videos): 「从当前进度看到结尾（边看边生成 · 推荐）」/「从片头滚动到结尾（边看边生成）」→ 「生成英语配音」. Video pauses while preparing; first block auto-starts playback (if the video was playing when generation began), then blocks are generated ahead. Toolbar shows `已预生成至 mm:ss`. If it catches up: auto-pause + note; next block auto-resumes.
+- Preview ranges: 30 / 45 / 60 seconds, or 45 seconds from current time; generate finishes once before playback switches.
+- Buttons: 停止生成 (active stream), 还原原声 / 启用英语配音, 静音英语 / 恢复英语音量, SRT 字幕. Leaving the video cancels an active server session.
+- Range selection persists in `localStorage` under `biliEnDub:range`. Legacy `full` is migrated to `stream_full`.
+
+## HTTP API (localhost)
+
+```http
+GET  /health
+POST /api/jobs                      # preview: {"bvid":"BV...","start":0,"duration":45}
+POST /api/jobs                      # rolling: {"bvid":"BV...","start":0,"stream":true}
+POST /api/jobs/{id}/cancel
+GET  /api/jobs/{id}                 # poll ~1s; status preparing|streaming|done|cancelled|error
+GET  /api/jobs/{id}/audio           # complete preview m4a
+GET  /api/jobs/{id}/blocks/{n}/audio
+GET  /api/jobs/{id}/subtitles
+GET  /api/jobs/{id}/manifest
+```
+
+PowerShell example:
+
+```powershell
+$job = Invoke-RestMethod 'http://127.0.0.1:8766/api/jobs' -Method Post -ContentType 'application/json' -Body (@{
+  bvid='BV1wRC9z7Ebf'; start=0; stream=$true
+} | ConvertTo-Json)
+$job.id
+Invoke-RestMethod "http://127.0.0.1:8766/api/jobs/$($job.id)" | ConvertTo-Json -Depth 6
+```
+
+For private/login-only videos, the UI sends Bilibili cookies from the desktop adapter or extension `chrome.cookies`; API callers may supply `cookies` (array of name/value/domain objects). Cookies are not written to job JSON.
+
+Result fields: preview → `audioUrl`, `cues`, `voice`, one `blocks` entry; stream → growing `blocks`, `cues`, `readyUntil`, `segments`, `failedSegments`, `ttsDevice`, `asrDevice`, `voice.engine`, completion fields. A stream result is usable before status `done`. See `architecture.md`.
+
+## Environment variables (selected)
+
+| Var | Default | Meaning |
+|---|---|---|
+| `BILI_DUB_DEVICE` | `auto` | `auto` / `cuda` / `cpu` |
+| `BILI_DUB_TTS` | `auto` | `auto` (Turbo preferred, Multilingual fallback) / `turbo` / `multilingual` |
+| `BILI_DUB_TRANSLATOR` | `auto` | `auto` / `edge` / `llm` |
+| `BILI_DUB_LLM_BASE_URL` / `_API_KEY` / `_MODEL` | empty | OpenAI-compatible `/v1` root, key, model for LLM translation; all needed |
+| `BILI_DUB_GLOSSARY_FILE` | `runtime/glossary.json` | Source fixes + placeholder-protected terms |
+| `BILI_DUB_MAX_STRETCH` | `1.5` | Max pitch-preserving atempo per cue |
+| `BILI_DUB_MAX_CLIP_SECONDS` | `7200` | Max range for a job |
+| `BILI_DUB_STREAM_FIRST_TARGET/_MIN/_MAX` | 22 / 14 / 32 s | First block target and bounds |
+| `BILI_DUB_STREAM_TARGET/_MIN/_MAX` | 30 / 18 / 45 s | Later blocks |
+| `BILI_DUB_STREAM_CONTEXT_PAD` | `1.2` | ASR context padding at block edges |
+| `BILI_DUB_STREAM_CHUNK_BITRATE` | `96k` | AAC block bitrate |
+| `BILI_DUB_TURBO_DIR` / `_CHATTERBOX_DIR` / `_WHISPER_DIR` | repo `models/*` | Model locations |
+| `BILI_DUB_PORT` | `8766` | Backend port; launchers/extension default to 8766 — sync them if changed |
+
+`BILI_DUB_PORT` is not fully auto-propagated in the bundled scripts/extension popup; keep 8766 unless you update `scripts/start-backend.ps1`, bridge env, popup default, and desktop config.
+
+## Tests and verification
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+18 offline unit tests pass. Full end-to-end needs models and (for realistic speed) CUDA. Recorded results are in `samples/`; the 0.2.0 rolling test covered 90s and 259s in Playwright Chromium (auto-start, jump-beyond → buffer pause → auto-resume, cancel), plus a desktop-client rolling-state check. A user-paused video in the desktop client is not auto-played; don't interpret that as a failed stream.
+
+To test safely while a user instance is running, launch a second backend with a different `BILI_DUB_PORT`/`BILI_DUB_RUNTIME_DIR` and point a Playwright Chromium extension test at it; do not restart their Bilibili client or kill their jobs.
+
+## Troubleshooting
+
+| Symptom | Likely cause / action |
+|---|---|
+| Port 8766 occupied by another app | Stop that service or run the backend separately on another port and sync clients; don't kill unrelated services. |
+| `Python virtualenv not found` | Create `.venv` from Python 3.12 as in Install. |
+| `Chatterbox 模型缺少文件` / engine fallback | Run `scripts/download_models.py --check`; inspect `runtime/logs/backend.err.log`. Turbo optional fallback: `BILI_DUB_TTS=multilingual` if Multilingual files exist. |
+| GPU out of memory | Don't run multiple backends/models concurrently; close other GPU apps; 12GB was tested. Fall back to Multilingual only if you accept its speed/VRAM profile. |
+| Desktop UI missing / old UI | Restart backend+bridge; reload the Bilibili page with a real document reload. Confirm `/health` version and `getState` fields `chunks`, `streaming`, `readyUntil` (old core lacks them). Bridge logs should say `attached`. |
+| Bilibili not found or debug port not opening | Client must be installed in standard path or running; only official client 1.10.0.2235 tested. Update/adapter changes may be required after client upgrades. |
+| Extension audio silent | Confirm popup backend URL/health; extension uses service worker blob proxy. Look at `BED_GET_AUDIO` errors; reload page after updating extension code; test with a fresh profile if a stale service worker persists. |
+| First block slow | Cold model load ~15s + ASR/translation/first TTS; first target is 22s of audio, typically 10–30s total. Subsequent blocks are much faster when warmed. |
+| Playback pauses with `等待下一段…` | Backend hasn't published a block covering current time yet. It auto-resumes on a later poll; if job status is cancelled/error, regenerate. Check backend job `status`, `result.readyUntil`, and logs. |
+| Chinese subtitles remain over video | The source video has burned-in subtitles; this tool overlays English text and cannot remove burned-in pixels without video rendering. |
+| Translation quality / truncation | Default is unofficial Edge free endpoint; use `BILI_DUB_TRANSLATOR=llm` + `BILI_DUB_LLM_*`, glossary, or shorter ranges. Extreme fast speech can hit 1.5x atempo and trim tail. |
+
+## Publishing hygiene
+
+- `.gitignore` ignores `.venv/`, `.tools/`, `.research/`, `models/`, `runtime*/`, `*.lnk`, logs, env files, and most of `samples/` (only sanitized aggregate metrics whitelisted).
+- Do not print or commit credentials. GitHub account in this workspace was `Ziarant`; publish only sanitized files. Do not add sample media/screenshots containing Bilibili video frames or raw subtitles — the source video may be unauthorized for redistribution.
+- README should be usable without local-only files. The public `samples/stream-259-summary.json` contains timings/aggregate metrics and block boundaries, not cue text or audio.
